@@ -310,8 +310,8 @@ impl Tenant {
     }
 
     /// Claims a `failed` tenant for another provisioning attempt: it becomes `pending` with the new
-    /// name and data. Of concurrent claims, only one succeeds; the others get `TenantExists`, so
-    /// they can't roll back the winner's database.
+    /// name and data. A tenant in any other status, and every concurrent claim but one, gets
+    /// `TenantExists`, so a retry can't roll back the winner's database.
     pub(crate) async fn claim_retry(id: &TenantId, name: &str, data: &Value) -> Result<Self> {
         let claimed = tenants()
             .filter(col("id").eq(id.as_str()) & col("status").eq(TenantStatus::Failed.as_str()))

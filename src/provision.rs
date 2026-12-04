@@ -49,12 +49,11 @@ impl NewTenant {
 /// Creates the tenant, its database, and its domains, and returns the `ready` tenant. A tenant
 /// whose earlier creation failed is created again, with the new name and data.
 pub async fn create(new: NewTenant) -> Result<Tenant> {
-    let mut tenant = match Tenant::find(&new.id).await? {
-        Some(existing) if existing.status == TenantStatus::Failed => {
-            Tenant::claim_retry(&existing.id, &new.name, &new.data).await?
-        }
-        Some(_) => return Err(Error::TenantExists(new.id)),
-        None => Tenant::insert(&new.id, &new.name, &new.data).await?,
+    // Insert first: of concurrent creates, the registry's primary key lets exactly one win. A
+    // tenant that exists can only be claimed again if its creation failed.
+    let mut tenant = match Tenant::insert(&new.id, &new.name, &new.data).await {
+        Err(Error::TenantExists(_)) => Tenant::claim_retry(&new.id, &new.name, &new.data).await?,
+        inserted => inserted?,
     };
 
     if let Err(error) = provision(&mut tenant, &new).await {
