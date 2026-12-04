@@ -95,7 +95,7 @@ Integration tests run against a real database. `TENANCY_TEST_DRIVER` selects SQL
 
 ## 8. Prototype status (2026-12-04)
 
-**Built and tested** on SQLite, Postgres 17, and MySQL 8.4: 19 tests (3 unit, 16 integration) pass on each, clippy is clean, and a full run leaves no databases behind.
+**Built and tested** on SQLite, Postgres 17, MySQL 8.4, and MariaDB 11: 19 tests (3 unit, 16 integration) pass on each in CI, clippy is clean, and a full run leaves no databases behind.
 
 - `scoping.rs`:
   - provisioning;

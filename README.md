@@ -638,6 +638,10 @@ To use a different server, set `TENANCY_TEST_POSTGRES` or `TENANCY_TEST_MYSQL` t
 docker run -d --name laravel-tenants-mysql -e MYSQL_ROOT_PASSWORD=secret -p 127.0.0.1:33306:3306 mysql:8.4
 ```
 
+For MariaDB, use the `mysql` driver and set `TENANCY_TEST_MYSQL=mariadb://root:secret@127.0.0.1:33306`.
+
+CI (`.github/workflows/rust.yml`) runs the tests on SQLite, PostgreSQL 17, MySQL 8.4, and MariaDB 11. It also runs `cargo fmt`, clippy, and a build for each database feature.
+
 The tests create `tenancy_test_central` and one database for each test tenant. They drop the tenant databases at the end. If a test panics, it can leave `tenancy_test_*` databases. Drop them manually.
 
 ---
