@@ -1,0 +1,27 @@
+[package]
+name = "laravel-tenants"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+publish = false
+description = "Database-per-tenant multi-tenancy for Laravel Rust"
+readme = "README.md"
+
+[lib]
+# Published as `laravel-tenants`, imported as `tenancy`.
+name = "tenancy"
+
+[dependencies]
+laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-postgres"] }
+# `Migrator` is not re-exported by `laravel-rust` 0.1.4; pin to the same version.
+laravel-database = { package = "laravel-rust-database", version = "=0.1.4", default-features = false }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+thiserror = "2"
+tokio = { version = "1", features = ["macros", "rt"] }
+futures = "0.3"
+tracing = "0.1"
+
+[dev-dependencies]
+laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-postgres"] }
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

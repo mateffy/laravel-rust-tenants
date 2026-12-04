@@ -1,0 +1,94 @@
+use std::future::Future;
+use std::sync::Arc;
+
+use laravel::db;
+
+use crate::{Domain, Error, NO_TENANT, Result, Tenant, TenantId, database};
+
+tokio::task_local! {
+    static CURRENT: Option<Arc<TenantContext>>;
+}
+
+/// The tenant a scope runs for. Immutable: entering another tenant creates a new, nested scope.
+#[derive(Debug)]
+pub struct TenantContext {
+    tenant: Tenant,
+    connection: String,
+    domain: Option<Domain>,
+}
+
+impl TenantContext {
+    pub fn tenant(&self) -> &Tenant {
+        &self.tenant
+    }
+
+    pub fn id(&self) -> &TenantId {
+        &self.tenant.id
+    }
+
+    /// The name of this tenant's database connection.
+    pub fn connection(&self) -> &str {
+        &self.connection
+    }
+
+    /// The domain the current request arrived on, if the scope was entered by identification.
+    pub fn domain(&self) -> Option<&Domain> {
+        self.domain.as_ref()
+    }
+}
+
+/// The active tenant, or `Error::NoTenant` outside a tenant scope and inside `central`.
+pub fn current() -> Result<Arc<TenantContext>> {
+    try_current().ok_or(Error::NoTenant)
+}
+
+pub fn try_current() -> Option<Arc<TenantContext>> {
+    CURRENT.try_with(Clone::clone).ok().flatten()
+}
+
+/// Runs `future` as `tenant`: tenant helpers see it, and every query on the default connection,
+/// including models, goes to the tenant's database. The scope ends with the future, also when it
+/// fails, panics, or is dropped.
+pub async fn run<F: Future>(tenant: &Tenant, future: F) -> Result<F::Output> {
+    let context = enter(tenant, None)?;
+
+    Ok(scope(Some(context), future).await)
+}
+
+/// Runs `future` with no tenant. Tenant helpers and unqualified queries fail inside it; use the
+/// central connection by name. The surrounding tenant scope, its connection and any open
+/// transaction are untouched and come back when `future` finishes.
+pub async fn central<F: Future>(future: F) -> F::Output {
+    scope(None, future).await
+}
+
+/// Spawns `future` as a task that keeps both the application context and the tenant scope.
+/// Plain `tokio::spawn` loses the tenant, so tenant code must use this.
+pub fn spawn<F>(future: F) -> tokio::task::JoinHandle<F::Output>
+where
+    F: Future + Send + 'static,
+    F::Output: Send + 'static,
+{
+    let tenant = try_current();
+    laravel::task::spawn(scope(tenant, future))
+}
+
+pub(crate) fn enter(tenant: &Tenant, domain: Option<Domain>) -> Result<Arc<TenantContext>> {
+    tenant.ensure_ready()?;
+    let connection = database::register(tenant)?;
+
+    Ok(Arc::new(TenantContext {
+        tenant: tenant.clone(),
+        connection,
+        domain,
+    }))
+}
+
+pub(crate) fn scope<F: Future>(context: Option<Arc<TenantContext>>, future: F) -> impl Future<Output = F::Output> {
+    let connection = context
+        .as_ref()
+        .map_or_else(|| NO_TENANT.to_owned(), |context| context.connection.clone());
+
+    // Boxed so nesting scopes (tenant → central → tenant) keeps stack frames small.
+    Box::pin(CURRENT.scope(context, db::using_connection(connection, future)))
+}

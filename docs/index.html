@@ -1,0 +1,863 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>laravel-tenants · Multi-tenancy for Laravel Rust</title>
+<meta name="description" content="Isolated databases for your tenants, one Laravel app. Multi-tenancy for Laravel Rust.">
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='1.5' y='1.5' width='29' height='29' fill='%23ffde59' stroke='black' stroke-width='3'/><rect x='8' y='8' width='7' height='7' fill='black'/><rect x='17' y='17' width='7' height='7' fill='black'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root {
+    --ink: #000;
+    --paper: #fff8e7;
+    --white: #fff;
+    --yellow: #ffde59;
+    --pink: #ff8fc8;
+    --blue: #7fd1ff;
+    --green: #8ff0a4;
+    --red: #ff6b6b;
+    --line: 3px solid var(--ink);
+    --shadow: 6px 6px 0 var(--ink);
+    --shadow-sm: 4px 4px 0 var(--ink);
+  }
+  * { box-sizing: border-box; }
+  html { -webkit-text-size-adjust: 100%; }
+  body {
+    margin: 0;
+    color: var(--ink);
+    background-color: var(--paper);
+    background-image: radial-gradient(rgba(0,0,0,.13) 1px, transparent 1px);
+    background-size: 22px 22px;
+    font: 500 17px/1.55 "Space Grotesk", system-ui, sans-serif;
+  }
+  a { color: inherit; }
+  code, pre, .mono { font-family: "Space Mono", ui-monospace, monospace; }
+  :not(pre) > code { background: var(--white); border: 2px solid var(--ink); padding: 0 5px; font-size: .88em; }
+  .wrap { max-width: 1080px; margin: 0 auto; padding: 0 16px; }
+
+  /* nav */
+  nav { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 20px 0; }
+  .logo { display: inline-flex; align-items: center; gap: 10px; font: 700 22px "Space Mono", monospace; text-decoration: none; background: var(--yellow); border: var(--line); box-shadow: var(--shadow-sm); padding: 4px 12px; }
+  .logo i { width: 14px; height: 14px; background: var(--ink); display: inline-block; }
+  .nav-links { display: flex; gap: 10px; flex-wrap: wrap; }
+  .nav-links a { font-weight: 700; text-decoration: none; border: var(--line); background: var(--white); padding: 6px 12px; box-shadow: var(--shadow-sm); transition: transform .08s, box-shadow .08s; }
+
+  /* buttons */
+  .btn { display: inline-block; font-weight: 700; font-size: 18px; text-decoration: none; border: var(--line); box-shadow: var(--shadow); padding: 12px 22px; background: var(--white); transition: transform .08s, box-shadow .08s; }
+  .btn.yellow { background: var(--yellow); }
+  .btn:hover, .nav-links a:hover { transform: translate(2px, 2px); box-shadow: 2px 2px 0 var(--ink); }
+  .btn:active, .nav-links a:active { transform: translate(6px, 6px); box-shadow: none; }
+
+  /* hero */
+  .hero { padding: 40px 0 80px; }
+  .hero-top { border-bottom: var(--line); padding-bottom: 40px; margin-bottom: 40px; }
+  .tags { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 28px; }
+  .sticker { display: inline-block; font: 700 13px/1 "Space Mono", monospace; text-transform: uppercase; letter-spacing: .04em; border: var(--line); padding: 7px 10px; box-shadow: 3px 3px 0 var(--ink); }
+  .sticker.pink { background: var(--pink); }
+  .sticker.blue { background: var(--blue); }
+  .sticker.white { background: var(--white); }
+  h1 {
+    margin: 0;
+    max-width: 15ch;
+    font-size: clamp(44px, 8.4vw, 108px);
+    line-height: 1.12;
+    letter-spacing: -.045em;
+    font-weight: 700;
+    text-wrap: balance;
+  }
+  h1 .hl {
+    background: var(--yellow);
+    border: var(--line);
+    box-shadow: 5px 5px 0 var(--ink);
+    padding: 0 .12em;
+    margin-right: .05em;
+    -webkit-box-decoration-break: clone;
+    box-decoration-break: clone;
+  }
+  h1 .nowrap, h1 .laravel { white-space: nowrap; }
+  h1 .laravel { color: #ff2d20; }
+  h1 .laravel svg { width: .74em; height: .74em; vertical-align: -.02em; margin-right: .08em; }
+  .hero-bottom { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 48px; align-items: start; }
+  .hero-bottom > * { min-width: 0; }
+  .lead { font-size: 21px; line-height: 1.5; margin: 0 0 30px; max-width: 28em; }
+  .actions { display: flex; flex-wrap: wrap; gap: 16px; }
+
+  .window { border: var(--line); box-shadow: var(--shadow); background: var(--ink); }
+  .window-bar { display: flex; align-items: center; gap: 8px; background: var(--blue); border-bottom: var(--line); padding: 8px 12px; font: 700 13px "Space Mono", monospace; }
+  .window-bar span { width: 12px; height: 12px; border: 2px solid var(--ink); background: var(--white); }
+  .window-bar span:nth-child(1) { background: var(--red); }
+  .window-bar span:nth-child(2) { background: var(--yellow); }
+  .window-bar span:nth-child(3) { background: var(--green); }
+  .window-bar b { margin-left: 8px; }
+  pre { margin: 0; padding: 20px; color: #f4f1e8; font-size: 14px; line-height: 1.7; overflow-x: auto; }
+  pre .c { color: #9a968c; }
+  pre .k { color: var(--pink); }
+  pre .s { color: var(--green); }
+  pre .f { color: var(--blue); }
+  pre .ok { color: var(--ink); background: var(--green); padding: 0 4px; }
+  pre .no { color: var(--ink); background: var(--red); padding: 0 4px; }
+
+  /* sections */
+  section { padding: 64px 0; }
+  .label { display: inline-block; font: 700 14px "Space Mono", monospace; text-transform: uppercase; background: var(--ink); color: var(--white); padding: 4px 10px; margin-bottom: 14px; }
+  h2 { font-size: clamp(30px, 4.2vw, 46px); line-height: 1.05; letter-spacing: -.02em; margin: 0 0 14px; }
+  .intro { max-width: 44em; margin: 0 0 36px; font-size: 19px; }
+  .card { background: var(--white); border: var(--line); box-shadow: var(--shadow); padding: 24px; }
+
+  .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px; }
+  .rule .num { font: 700 40px/1 "Space Mono", monospace; margin-bottom: 14px; }
+  .rule h3 { font-size: 20px; line-height: 1.2; margin: 0 0 10px; }
+  .rule p { margin: 0; font-size: 16px; }
+  .rule:nth-child(1) { background: var(--yellow); }
+  .rule:nth-child(2) { background: var(--blue); }
+  .rule:nth-child(3) { background: var(--pink); }
+  .rule:nth-child(4) { background: var(--green); }
+
+  .table-wrap { overflow-x: auto; border: var(--line); box-shadow: var(--shadow); background: var(--white); }
+  table { width: 100%; border-collapse: collapse; min-width: 680px; font-size: 16px; }
+  th, td { text-align: left; vertical-align: top; padding: 14px 16px; border-bottom: var(--line); }
+  tr:last-child td { border-bottom: 0; }
+  th { font: 700 14px "Space Mono", monospace; text-transform: uppercase; background: var(--ink); color: var(--white); }
+  th:nth-child(3) { background: var(--yellow); color: var(--ink); }
+  td:first-child { font-weight: 700; width: 22%; }
+  td:nth-child(2) { width: 39%; border-right: var(--line); border-left: var(--line); }
+  td:nth-child(3) { background: #fffbe0; }
+
+  .features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
+  .feature { min-width: 0; border: var(--line); box-shadow: var(--shadow); padding: 24px; display: flex; flex-direction: column; gap: 14px; }
+  .feature h3 { margin: 0; font-size: 24px; line-height: 1.15; letter-spacing: -.01em; }
+  .feature p { margin: 0; }
+  .feature .window { box-shadow: var(--shadow-sm); margin-top: auto; }
+  .feature pre { font-size: 13px; padding: 14px 16px; }
+  .f-yellow { background: var(--yellow); }
+  .f-pink { background: var(--pink); }
+  .f-blue { background: var(--blue); }
+  .f-green { background: var(--green); }
+  .hosts { display: grid; gap: 8px; margin-top: auto; font-size: 14px; }
+  .hosts div { display: flex; justify-content: space-between; gap: 10px; background: var(--white); border: var(--line); padding: 8px 12px; }
+  .hosts span { overflow-wrap: anywhere; }
+  .hosts b { background: var(--ink); color: var(--white); padding: 0 8px; white-space: nowrap; }
+  .hosts b.central { background: var(--white); color: var(--ink); border: 2px solid var(--ink); }
+  .modules { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 18px; }
+  .module { background: var(--white); border: var(--line); box-shadow: var(--shadow-sm); padding: 18px; }
+  .module code { display: inline-block; font-weight: 700; font-size: 14px; margin-bottom: 10px; background: var(--yellow); }
+  .module p { margin: 0; font-size: 16px; }
+
+  ol.steps { list-style: none; margin: 0; padding: 0; counter-reset: step; display: grid; gap: 18px; }
+  ol.steps > li { counter-increment: step; display: grid; grid-template-columns: 52px minmax(0, 1fr); gap: 16px; align-items: start; }
+  ol.steps > li::before { content: counter(step); display: grid; place-items: center; width: 52px; height: 52px; font: 700 22px "Space Mono", monospace; background: var(--yellow); border: var(--line); box-shadow: var(--shadow-sm); }
+  ol.steps p { margin: 12px 0 10px; font-size: 18px; }
+  ol.steps .window { box-shadow: var(--shadow-sm); }
+  ol.steps pre { font-size: 13px; padding: 14px 16px; }
+
+  .warning { display: flex; gap: 16px; align-items: flex-start; background: var(--red); border: var(--line); box-shadow: var(--shadow); padding: 18px 20px; margin: 0 0 36px; font-size: 18px; }
+  .warning b { font-family: "Space Mono", monospace; background: var(--ink); color: var(--white); padding: 2px 8px; white-space: nowrap; }
+  .warning p { margin: 0; }
+
+  .status { display: grid; grid-template-columns: 1fr 1fr; gap: 22px; }
+  .status h3 { margin: 0 0 12px; font: 700 15px "Space Mono", monospace; text-transform: uppercase; }
+  .status ul { margin: 0; padding: 0; list-style: none; }
+  .status li { padding: 9px 0 9px 34px; position: relative; border-top: 2px dashed var(--ink); }
+  .status li:first-child { border-top: 0; }
+  .status li::before { position: absolute; left: 0; top: 9px; width: 22px; height: 22px; border: 2px solid var(--ink); display: grid; place-items: center; font: 700 13px "Space Mono", monospace; }
+  .done { background: var(--green); }
+  .done li::before { content: "✓"; background: var(--white); }
+  .todo li::before { content: ""; background: var(--white); }
+
+
+  /* docs */
+  .docs { display: grid; grid-template-columns: 220px minmax(0, 1fr); gap: 36px; align-items: start; }
+  .toc { position: sticky; top: 16px; display: flex; flex-direction: column; align-items: stretch; justify-content: flex-start; gap: 0; padding: 0; background: var(--white); border: var(--line); box-shadow: var(--shadow-sm); }
+  .toc a { padding: 8px 14px; font-weight: 700; font-size: 15px; text-decoration: none; border-bottom: 2px solid var(--ink); }
+  .toc a:last-child { border-bottom: 0; }
+  .toc a:hover { background: var(--yellow); }
+  .doc-body { display: grid; gap: 28px; min-width: 0; }
+  .doc { background: var(--white); border: var(--line); box-shadow: var(--shadow); padding: 26px; display: grid; gap: 16px; min-width: 0; scroll-margin-top: 16px; }
+  .doc h3 { margin: 0; font-size: 26px; letter-spacing: -.01em; display: inline-block; justify-self: start; background: var(--yellow); border: var(--line); padding: 2px 10px; }
+  .doc p { margin: 0; }
+  .doc > * { min-width: 0; }
+  .doc p code, .facts code { overflow-wrap: anywhere; }
+  .doc .window { box-shadow: var(--shadow-sm); }
+  .doc pre { font-size: 13px; padding: 16px 18px; }
+  .facts, .mini-steps { margin: 0; padding-left: 22px; display: grid; gap: 6px; }
+  .facts li::marker { content: "■  "; font-size: .8em; }
+  .table-wrap.small { box-shadow: var(--shadow-sm); }
+  .table-wrap.small table { min-width: 520px; font-size: 15px; }
+  .table-wrap.small td { width: auto; border-left: 0; border-right: 0; background: none; }
+  .table-wrap.small th:nth-child(3) { background: var(--ink); color: var(--white); }
+  .table-wrap.small td + td { border-left: 2px solid var(--ink); }
+  .table-wrap.small th, .table-wrap.small td { padding: 10px 12px; border-bottom-width: 2px; }
+  pre .n { color: var(--yellow); }
+
+  footer { margin-top: 32px; border-top: var(--line); background: var(--yellow); }
+  footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-top: 22px; padding-bottom: 22px; font: 700 14px "Space Mono", monospace; }
+
+  @media (max-width: 900px) {
+    .hero-bottom { grid-template-columns: minmax(0, 1fr); gap: 36px; }
+    .docs { grid-template-columns: minmax(0, 1fr); }
+    .toc { position: static; flex-direction: row; flex-wrap: wrap; background: none; border: 0; box-shadow: none; gap: 8px; }
+    .toc a { background: var(--white); border: 2px solid var(--ink); padding: 4px 10px; font-size: 14px; }
+    .toc a:last-child { border-bottom: 2px solid var(--ink); }
+    .grid-4 { grid-template-columns: 1fr 1fr; }
+  }
+  @media (max-width: 600px) {
+    body { font-size: 16px; }
+    .grid-4, .status, .features { grid-template-columns: minmax(0, 1fr); }
+    .nav-links .opt { display: none; }
+    ol.steps > li { grid-template-columns: 40px minmax(0, 1fr); gap: 12px; }
+    ol.steps > li::before { width: 40px; height: 40px; font-size: 18px; }
+    .warning { flex-direction: column; }
+    .lead { font-size: 18px; }
+    .hero { padding-top: 16px; }
+    .hero-top { padding-bottom: 28px; margin-bottom: 28px; }
+    h1 { letter-spacing: -.035em; }
+    h1 .hl { box-shadow: 4px 4px 0 var(--ink); border-width: 2px; }
+    pre { font-size: 12px; }
+    .doc { padding: 18px; }
+    .doc h3 { font-size: 22px; }
+  }
+</style>
+</head>
+<body>
+
+<div class="wrap">
+  <nav>
+    <a class="logo" href="#"><i></i>laravel-tenants</a>
+    <div class="nav-links">
+      <a class="opt" href="#build">Features</a>
+      <a class="opt" href="#how">Safety</a>
+      <a href="#install">Install</a>
+      <a href="#docs">Docs</a>
+      <a href="https://github.com/mateffy/laravel-rust-tenants">GitHub</a>
+    </div>
+  </nav>
+
+  <header class="hero">
+    <div class="hero-top">
+      <div class="tags">
+        <span class="sticker pink">Laravel Rust</span>
+        <span class="sticker blue">PostgreSQL</span>
+        <span class="sticker white">v0.1 prototype</span>
+      </div>
+      <h1><span class="hl">Isolated databases</span> for&nbsp;your&nbsp;tenants, <span class="nowrap">one <span class="laravel"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M23.642 5.43a.364.364 0 01.014.1v5.149c0 .135-.073.26-.189.326l-4.323 2.49v4.934a.378.378 0 01-.188.326L9.93 23.949a.316.316 0 01-.066.027c-.008.002-.016.008-.024.01a.348.348 0 01-.192 0c-.011-.002-.02-.008-.03-.012-.02-.008-.042-.014-.062-.025L.533 18.755a.376.376 0 01-.189-.326V2.974c0-.033.005-.066.014-.098.003-.012.01-.02.014-.032a.369.369 0 01.023-.058c.004-.013.015-.022.023-.033l.033-.045c.012-.01.025-.018.037-.027.014-.012.027-.024.041-.034H.53L5.043.05a.375.375 0 01.375 0L9.93 2.647h.002c.015.01.027.021.04.033l.038.027c.013.014.02.03.033.045.008.011.02.021.025.033.01.02.017.038.024.058.003.011.01.021.013.032.01.031.014.064.014.098v9.652l3.76-2.164V5.527c0-.033.004-.066.013-.098.003-.01.01-.02.013-.032a.487.487 0 01.024-.059c.007-.012.018-.02.025-.033.012-.015.021-.03.033-.043.012-.012.025-.02.037-.028.014-.01.026-.023.041-.032h.001l4.513-2.598a.375.375 0 01.375 0l4.513 2.598c.016.01.027.021.042.031.012.01.025.018.036.028.013.014.022.03.034.044.008.012.019.021.024.033.011.02.018.04.024.06.006.01.012.021.015.032zm-.74 5.032V6.179l-1.578.908-2.182 1.256v4.283zm-4.51 7.75v-4.287l-2.147 1.225-6.126 3.498v4.325zM1.093 3.624v14.588l8.273 4.761v-4.325l-4.322-2.445-.002-.003H5.04c-.014-.01-.025-.021-.04-.031-.011-.01-.024-.018-.035-.027l-.001-.002c-.013-.012-.021-.025-.031-.04-.01-.011-.021-.022-.028-.036h-.002c-.008-.014-.013-.031-.02-.047-.006-.016-.014-.027-.018-.043a.49.49 0 01-.008-.057c-.002-.014-.006-.027-.006-.041V5.789l-2.18-1.257zM5.23.81L1.47 2.974l3.76 2.164 3.758-2.164zm1.956 13.505l2.182-1.256V3.624l-1.58.91-2.182 1.255v9.435zm11.581-10.95l-3.76 2.163 3.76 2.163 3.759-2.164zm-.376 4.978L16.21 7.087 14.63 6.18v4.283l2.182 1.256 1.58.908zm-8.65 9.654l5.514-3.148 2.756-1.572-3.757-2.163-4.323 2.489-3.941 2.27z"/></svg>Laravel</span> app.</span></h1>
+    </div>
+    <div class="hero-bottom">
+      <div class="hero-copy">
+        <p class="lead">Build SaaS applications with Laravel Rust. Each customer gets a separate PostgreSQL database and separate domains. The data of one customer does not get to a different customer.</p>
+        <div class="actions">
+          <a class="btn yellow" href="#build">What you can build</a>
+          <a class="btn" href="#install">Install</a>
+        </div>
+      </div>
+    <div class="window">
+      <div class="window-bar"><span></span><span></span><span></span><b>example.rs</b></div>
+<pre><span class="c">// Request to acme.example.com</span>
+<span class="k">async fn</span> <span class="f">index</span>() -&gt; laravel::Result&lt;Json&gt; {
+    Property::<span class="f">query</span>().<span class="f">get</span>().<span class="k">await</span>  <span class="ok">tenant_acme</span>
+}
+
+<span class="c">// No tenant scope</span>
+Property::<span class="f">query</span>().<span class="f">get</span>().<span class="k">await</span>      <span class="no">Err(NoTenant)</span>
+
+<span class="c">// Explicit tenant scope</span>
+tenancy::<span class="f">run</span>(&amp;beos, <span class="k">async</span> {
+    Property::<span class="f">query</span>().<span class="f">get</span>().<span class="k">await</span>  <span class="ok">tenant_beos</span>
+}).<span class="k">await</span>?;</pre>
+    </div>
+    </div>
+  </header>
+</div>
+
+<section id="build">
+  <div class="wrap">
+    <span class="label">Features</span>
+    <h2>What you can build</h2>
+    <p class="intro">In this crate, a customer is a <em>tenant</em>. All tenants use the same code. Each tenant has its own data.</p>
+    <div class="features">
+      <article class="feature f-yellow">
+        <h3>A domain for each customer</h3>
+        <p>The crate finds the tenant from the host of the request. A tenant can have more than one domain. Customers can use their own domain.</p>
+        <div class="hosts mono">
+          <div><span>acme.yourapp.com</span><b>acme</b></div>
+          <div><span>app.acme.de</span><b>acme</b></div>
+          <div><span>beos.yourapp.com</span><b>beos</b></div>
+          <div><span>yourapp.com</span><b class="central">central</b></div>
+        </div>
+      </article>
+
+      <article class="feature f-pink">
+        <h3>Self-service signup</h3>
+        <p>A signup form on your central domain creates the tenant. The crate creates the database, migrates it, and adds the domain. If a step fails, the crate removes the database again.</p>
+        <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>signup.rs</b></div>
+<pre>provision::<span class="f">create</span>(
+    NewTenant::<span class="f">new</span>(id, <span class="s">"Acme GmbH"</span>)
+        .<span class="f">domain</span>(Domain::<span class="f">parse</span>(<span class="s">"acme.yourapp.com"</span>)?),
+).<span class="k">await</span>?;</pre></div>
+      </article>
+
+      <article class="feature f-blue">
+        <h3>Separate customer data</h3>
+        <p>Each tenant database is a normal PostgreSQL database. You can back up, restore, export, or delete the data of one customer. The other customers do not change.</p>
+      </article>
+
+      <article class="feature f-green">
+        <h3>Copies for staging and support</h3>
+        <p>Copy the database of a tenant to a new tenant. Use the copy to test a migration, to show a demo, or to find the cause of a customer problem.</p>
+      </article>
+
+      <article class="feature f-blue">
+        <h3>Background work for each customer</h3>
+        <p>Queued jobs run as their tenant. Links in mail use the domain of the customer, also when a job sends the mail. The cache keeps the entries of each tenant apart.</p>
+      </article>
+
+      <article class="feature f-yellow">
+        <h3>Reports across all customers</h3>
+        <p>Run one function for all tenants. You set how many tenants run at the same time. If one tenant fails, the other tenants continue.</p>
+        <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>report.rs</b></div>
+<pre><span class="f">for_each_tenant</span>(Tenant::<span class="f">all</span>().<span class="k">await</span>?, <span class="s">4</span>, |_| <span class="k">async</span> {
+    Ok(Invoice::<span class="f">query</span>().<span class="f">sum</span>(<span class="s">"total"</span>).<span class="k">await</span>?)
+}).<span class="k">await</span>;</pre></div>
+      </article>
+
+      <article class="feature f-pink">
+        <h3>One deploy for all customers</h3>
+        <p>One command migrates all tenant databases. If one migration fails, the other tenants continue. The command shows the result for each tenant.</p>
+        <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div>
+<pre>$ laravel tenants:migrate
+acme: 2 migration(s) ran
+beos: nothing to migrate</pre></div>
+      </article>
+
+      <article class="feature f-green">
+        <h3>A central area for your team</h3>
+        <p>Routes on your central domain have no tenant. Put the marketing site, the signup, and your admin area there. The admin area can open one tenant with <code>tenancy::run</code>.</p>
+      </article>
+    </div>
+  </div>
+</section>
+
+<section id="how">
+  <div class="wrap">
+    <span class="label">Safety</span>
+    <h2>How the crate keeps data apart</h2>
+    <p class="intro">A data leak between customers is the worst failure of a SaaS application. The crate uses four rules to prevent it.</p>
+    <div class="grid-4">
+      <div class="card rule">
+        <div class="num">01</div>
+        <h3>The tenant is not global state</h3>
+        <p>The crate keeps the tenant in a Tokio task-local. The tenant applies only to the future that you give to <code>tenancy::run</code>.</p>
+      </div>
+      <div class="card rule">
+        <div class="num">02</div>
+        <h3>The scope stops with the future</h3>
+        <p>When the future completes, the tenant scope stops. This also occurs when the future fails, panics, or is dropped.</p>
+      </div>
+      <div class="card rule">
+        <div class="num">03</div>
+        <h3>A query without a tenant fails</h3>
+        <p>The default connection is <code>tenancy:none</code>. No database has this name. Thus, a query outside a tenant scope returns an error.</p>
+      </div>
+      <div class="card rule">
+        <div class="num">04</div>
+        <h3>An incorrect config stops the boot</h3>
+        <p>If the session, queue, or cache can write to a tenant database, the application does not boot. The error gives each problem.</p>
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <span class="label">Comparison</span>
+    <h2>Global state or scopes</h2>
+    <p class="intro">Laravel PHP libraries, for example stancl/tenancy, change global state when a tenant starts. This works well in PHP, because each request starts with a new state. A Rust server runs many requests in one process at the same time. Thus, this crate uses a scope for each tenant.</p>
+    <div class="table-wrap">
+      <table>
+        <thead>
+          <tr><th>Case</th><th>Global state (PHP)</th><th>Scope (this crate)</th></tr>
+        </thead>
+        <tbody>
+          <tr><td>No tenant</td><td>The query goes to the central database.</td><td>The query fails.</td></tr>
+          <tr><td>End of the tenant</td><td>Code must reset the state. An exception can prevent the reset.</td><td>The scope stops with the future.</td></tr>
+          <tr><td>Concurrency</td><td>One tenant for each process.</td><td>Many tenant scopes in one process. Each scope is isolated.</td></tr>
+          <tr><td>Central data</td><td><code>central()</code> removes the tenant connection. Open transactions stop.</td><td><code>central()</code> is a nested scope. The tenant transaction continues.</td></tr>
+          <tr><td>Queued jobs</td><td>A payload hook adds the tenant to the job.</td><td>The job has a typed <code>tenant</code> field. If the job has no tenant, the job fails.</td></tr>
+          <tr><td>URLs in jobs</td><td>The URL uses <code>APP_URL</code>.</td><td>The URL uses the primary domain of the tenant.</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </div>
+</section>
+
+<section id="install">
+  <div class="wrap">
+    <span class="label">Install</span>
+    <h2>Installation</h2>
+    <div class="warning">
+      <b>WARNING</b>
+      <p>This crate is a prototype. Do not use it in production. The API can change without a deprecation period.</p>
+    </div>
+    <ol class="steps">
+      <li>
+        <div>
+          <p>In <code>src/config/database.rs</code>, set the default connection to <code>tenancy::NO_TENANT</code>. Then add the <code>central</code> connection.</p>
+          <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/config/database.rs</b></div>
+<pre>database.default = tenancy::NO_TENANT.<span class="f">to_owned</span>();
+database.<span class="f">add_connection</span>(<span class="s">"central"</span>, ConnectionConfig::<span class="f">new</span>(central_url));</pre></div>
+        </div>
+      </li>
+      <li>
+        <div>
+          <p>In <code>src/app.rs</code>, register <code>TenancyServiceProvider</code> with the tenant migrations.</p>
+          <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/app.rs</b></div>
+<pre>providers.<span class="f">add</span>(TenancyServiceProvider::<span class="f">new</span>(
+    laravel::db::<span class="f">migrations!</span>(<span class="s">"database/tenant_migrations"</span>),
+));</pre></div>
+        </div>
+      </li>
+      <li>
+        <div>
+          <p>Add the <code>require_tenant</code> middleware to the tenant routes.</p>
+          <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/routes/web.rs</b></div>
+<pre>route.<span class="f">middleware</span>(require_tenant).<span class="f">group</span>(|route| {
+    route.<span class="f">get</span>(<span class="s">"/"</span>, dashboard::index);
+});</pre></div>
+        </div>
+      </li>
+      <li>
+        <div>
+          <p>Migrate the central database.</p>
+          <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div>
+<pre>laravel migrate --database=central</pre></div>
+        </div>
+      </li>
+      <li>
+        <div>
+          <p>Create a tenant. The first domain is the primary domain.</p>
+          <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div>
+<pre>laravel tenants:create acme <span class="s">"Acme GmbH"</span> --domain acme.example.com</pre></div>
+        </div>
+      </li>
+    </ol>
+  </div>
+</section>
+
+<section id="docs">
+  <div class="wrap">
+    <span class="label">Documentation</span>
+    <h2>How to use the crate</h2>
+    <p class="intro">This section shows each feature with an example. Do the installation steps first.</p>
+
+    <div class="docs">
+      <nav class="toc" aria-label="Documentation">
+        <a href="#d-config">Configuration</a>
+        <a href="#d-identify">Identify tenants</a>
+        <a href="#d-current">The current tenant</a>
+        <a href="#d-run">Run code as a tenant</a>
+        <a href="#d-central">Central data</a>
+        <a href="#d-all">All tenants</a>
+        <a href="#d-jobs">Queued jobs</a>
+        <a href="#d-cache">Cache</a>
+        <a href="#d-urls">URLs</a>
+        <a href="#d-spawn">Background tasks</a>
+        <a href="#d-migrations">Migrations</a>
+        <a href="#d-provision">Create and delete tenants</a>
+        <a href="#d-commands">Commands</a>
+        <a href="#d-tests">Tests</a>
+        <a href="#d-errors">Errors</a>
+      </nav>
+
+      <div class="doc-body">
+
+        <article class="doc" id="d-config">
+          <h3>Configuration</h3>
+          <p>The crate reads its configuration from environment variables.</p>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Variable</th><th>Default</th><th>Use</th></tr></thead>
+              <tbody>
+                <tr><td><code>TENANCY_DATABASE_SERVER</code></td><td>none</td><td>The PostgreSQL server of the tenant databases, without a database name.</td></tr>
+                <tr><td><code>TENANCY_DATABASE_PREFIX</code></td><td><code>tenant_</code></td><td>The prefix of each tenant database name. The tenant <code>acme</code> gets <code>tenant_acme</code>.</td></tr>
+                <tr><td><code>TENANCY_CENTRAL_CONNECTION</code></td><td><code>central</code></td><td>The connection that has the <code>tenants</code> table.</td></tr>
+                <tr><td><code>TENANCY_CENTRAL_DOMAINS</code></td><td>none</td><td>The hosts of the central application, separated by commas.</td></tr>
+                <tr><td><code>TENANCY_POOL_SIZE</code></td><td><code>5</code></td><td>The number of connections for each tenant database.</td></tr>
+                <tr><td><code>TENANCY_RESOLVER_TTL_SECONDS</code></td><td><code>60</code></td><td>The time that the crate keeps a host in its cache.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>The session, cache, and queue of the framework must use the central connection. If they do not, the application does not boot.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>.env</b></div><pre class="hl-sh">TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432
+TENANCY_CENTRAL_DOMAINS=yourapp.com,admin.yourapp.com
+DB_CENTRAL_URL=postgres://app:secret@127.0.0.1:5432/yourapp
+
+SESSION_CONNECTION=central
+DB_CACHE_CONNECTION=central
+DB_CACHE_LOCK_CONNECTION=central
+DB_QUEUE_CONNECTION=central
+DB_QUEUE_FAILED_CONNECTION=central</pre></div>
+        </article>
+
+        <article class="doc" id="d-identify">
+          <h3>Identify tenants</h3>
+          <p>Three route middleware find the tenant from the host of the request.</p>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Middleware</th><th>Tenant host</th><th>Central host</th><th>Unknown host</th></tr></thead>
+              <tbody>
+                <tr><td><code>require_tenant</code></td><td>Runs as the tenant</td><td>404</td><td>404</td></tr>
+                <tr><td><code>optional_tenant</code></td><td>Runs as the tenant</td><td>Runs without a tenant</td><td>Runs without a tenant</td></tr>
+                <tr><td><code>central_only</code></td><td>404</td><td>Runs without a tenant</td><td>404</td></tr>
+              </tbody>
+            </table>
+          </div>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/routes/web.rs</b></div><pre class="hl-rust">use tenancy::middleware::{central_only, optional_tenant, require_tenant};
+
+route.middleware(require_tenant).group(|route| {
+    route.get("/", dashboard::index);
+});
+
+route.middleware(central_only).group(|route| {
+    route.get("/signup", signup::create);
+    route.post("/signup", signup::store);
+});
+
+route.middleware(optional_tenant).group(|route| {
+    route.get("/imprint", imprint::show);
+});</pre></div>
+          <ul class="facts">
+            <li>The crate compares the full host. <code>xacme.yourapp.com</code> does not match <code>acme.yourapp.com</code>.</li>
+            <li>The crate ignores the letter case and the ports 80 and 443. It compares all other ports.</li>
+            <li>If the tenant is not ready, the response is 503.</li>
+            <li>The middleware adds <code>tenant=&lt;id&gt;</code> to the log context of the request.</li>
+          </ul>
+        </article>
+
+        <article class="doc" id="d-current">
+          <h3>The current tenant</h3>
+          <p>In a tenant route, models and <code>db::default_connection()</code> use the tenant database. You do not give a connection name.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>handler.rs</b></div><pre class="hl-rust">let properties = Property::query().get().await?;   // tenant_acme
+
+let tenant = tenancy::current()?;   // Err(NoTenant) outside a tenant scope
+tenant.id();                        // &TenantId: "acme"
+tenant.tenant().name;               // "Acme GmbH"
+tenant.domain();                    // Some(&Domain): the host of the request
+
+if let Some(tenant) = tenancy::try_current() {
+    // optional_tenant routes
+}</pre></div>
+        </article>
+
+        <article class="doc" id="d-run">
+          <h3>Run code as a tenant</h3>
+          <p>Use <code>tenancy::run</code> in commands, admin routes, and tests. The tenant applies only to the future that you give to <code>run</code>.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>admin.rs</b></div><pre class="hl-rust">let tenant = Tenant::find_or_fail(&amp;TenantId::new("acme")?).await?;
+
+let count = tenancy::run(&amp;tenant, async {
+    Property::query().count().await
+}).await??;</pre></div>
+          <p>The result has two levels:</p>
+          <ul class="facts">
+            <li>The first <code>?</code> is for the tenant. The tenant can be unknown or not ready.</li>
+            <li>The second <code>?</code> is for your code.</li>
+          </ul>
+        </article>
+
+        <article class="doc" id="d-central">
+          <h3>Central data</h3>
+          <p>Tenant code can read central tables. Use the name of the central connection. You stay in the tenant scope.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>login.rs</b></div><pre class="hl-rust">let user_id: Option&lt;i64&gt; = db::connection("central")?
+    .query("SELECT id FROM users WHERE email = $1")
+    .bind(&amp;email)
+    .scalar()
+    .await?;</pre></div>
+          <p>Some code must run without a tenant. Put this code in <code>tenancy::central</code>. The tenant transaction continues. After <code>central</code>, the tenant is active again.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>contracts.rs</b></div><pre class="hl-rust">db::default_connection()?.transaction(async |tx| {
+    tx.query("INSERT INTO contracts ...").statement().await?;
+
+    tenancy::central(async {
+        audit::record_login().await   // no tenant here
+    }).await?;
+
+    tx.query("UPDATE properties ...").statement().await?;   // same transaction
+    Ok(())
+}).await?;</pre></div>
+        </article>
+
+        <article class="doc" id="d-all">
+          <h3>All tenants</h3>
+          <p><code>for_each_tenant</code> runs a function in the scope of each tenant. The second argument sets how many tenants run at the same time. If one tenant fails, the other tenants continue.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>report.rs</b></div><pre class="hl-rust">use tenancy::migrate::for_each_tenant;
+
+let results = for_each_tenant(Tenant::all().await?, 4, |_tenant| async {
+    Ok(Property::query().count().await?)
+}).await;
+
+for (id, result) in results {
+    match result {
+        Ok(count) =&gt; tracing::info!(%id, count),
+        Err(error) =&gt; tracing::error!(%id, %error, "tenant failed"),
+    }
+}</pre></div>
+        </article>
+
+        <article class="doc" id="d-jobs">
+          <h3>Queued jobs</h3>
+          <p>A tenant job has a <code>tenant</code> field. The <code>jobs::scoped</code> middleware runs the job as this tenant. The queue stays in the central database.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/jobs/sync_portal.rs</b></div><pre class="hl-rust">use laravel::queue::{IntoMiddleware, Queueable, job};
+use tenancy::TenantId;
+
+#[derive(Queueable)]
+pub struct SyncPortal {
+    pub tenant: TenantId,
+    pub property_id: i64,
+}
+
+#[job]
+impl SyncPortal {
+    fn middleware(&amp;self) -&gt; impl IntoMiddleware {
+        tenancy::jobs::scoped(self.tenant.clone())
+    }
+
+    async fn handle(self) -&gt; laravel::Result&lt;()&gt; {
+        let property = Property::find_or_fail(self.property_id).await?;
+        portal::push(&amp;property).await
+    }
+}</pre></div>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>dispatch</b></div><pre class="hl-rust">laravel::queue::dispatch(SyncPortal {
+    tenant: tenancy::current()?.id().clone(),
+    property_id: 7,
+}).await?;</pre></div>
+          <p>If a job has no <code>jobs::scoped</code> middleware, the job has no tenant. Its queries fail, and the job goes to the failed jobs.</p>
+        </article>
+
+        <article class="doc" id="d-cache">
+          <h3>Cache</h3>
+          <p><code>tenancy::cache</code> adds <code>tenant:&lt;id&gt;:</code> to each key. Outside a tenant scope, the functions return <code>Err(NoTenant)</code>.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>dashboard.rs</b></div><pre class="hl-rust">use laravel::time::ToSpan;
+
+tenancy::cache::put("stats", &amp;stats, 10.minutes()).await?;
+let stats: Option&lt;Stats&gt; = tenancy::cache::get("stats").await?;
+tenancy::cache::has("stats").await?;
+tenancy::cache::forget("stats").await?;
+
+let key = tenancy::cache::key("stats")?;   // "tenant:acme:stats"</pre></div>
+          <p><code>laravel::cache</code> does not add a prefix. All tenants share its entries. Use it only for global data.</p>
+        </article>
+
+        <article class="doc" id="d-urls">
+          <h3>URLs</h3>
+          <p><code>tenancy::url</code> makes URLs with the domain of the tenant.</p>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Location of the code</th><th>Domain of the URL</th></tr></thead>
+              <tbody>
+                <tr><td>Request</td><td>The host of the request</td></tr>
+                <tr><td>Job, command, or <code>tenancy::run</code></td><td>The primary domain of the tenant</td></tr>
+              </tbody>
+            </table>
+          </div>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>mail.rs</b></div><pre class="hl-rust">let url = tenancy::url::to("/contracts/7").await?;
+// https://acme.yourapp.com/contracts/7
+
+let url = tenancy::url::route(contracts::show, [("contract", 7)]).await?;</pre></div>
+          <p>The first domain of a tenant is its primary domain.</p>
+        </article>
+
+        <article class="doc" id="d-spawn">
+          <h3>Background tasks</h3>
+          <p><code>tokio::spawn</code> starts a task without the tenant. <code>tenancy::spawn</code> starts a task that keeps the tenant.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>import.rs</b></div><pre class="hl-rust">let handle = tenancy::spawn(async {
+    Property::query().count().await   // tenant_acme
+});</pre></div>
+          <p>To prevent errors, block <code>tokio::spawn</code> with Clippy:</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>clippy.toml</b></div><pre class="hl-sh">disallowed-methods = [
+    { path = "tokio::spawn", reason = "use tenancy::spawn" },
+]</pre></div>
+        </article>
+
+        <article class="doc" id="d-migrations">
+          <h3>Migrations</h3>
+          <p>The application has two sets of migrations.</p>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Set</th><th>Directory</th><th>Command</th></tr></thead>
+              <tbody>
+                <tr><td>Central</td><td><code>database/migrations</code></td><td><code>laravel migrate --database=central</code></td></tr>
+                <tr><td>Tenant</td><td><code>database/tenant_migrations</code></td><td><code>laravel tenants:migrate</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div><pre class="hl-sh">$ laravel tenants:migrate                              # all ready tenants
+$ laravel tenants:migrate --tenant acme --tenant beos  # some tenants
+$ laravel tenants:migrate --concurrency 16             # 16 at the same time
+
+acme: 2 migration(s) ran
+beos: nothing to migrate
+dev: relation "properties" already exists
+Error: 1 tenant(s) failed to migrate</pre></div>
+          <p>Do these steps for each deploy:</p>
+          <ol class="mini-steps">
+            <li>Migrate the central database.</li>
+            <li>Run <code>tenants:migrate</code>.</li>
+            <li>Restart the queue workers.</li>
+          </ol>
+        </article>
+
+        <article class="doc" id="d-provision">
+          <h3>Create and delete tenants</h3>
+          <p><code>provision::create</code> creates the tenant, creates its database, migrates it, and adds the domains. If a step fails, the crate deletes the database and sets the tenant to <code>failed</code>. You can call <code>create</code> again.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>signup.rs</b></div><pre class="hl-rust">use tenancy::provision::{self, NewTenant};
+use tenancy::{Domain, TenantId};
+
+let tenant = provision::create(
+    NewTenant::new(TenantId::new("acme")?, "Acme GmbH")
+        .domain(Domain::parse("acme.yourapp.com")?)
+        .domain(Domain::parse("app.acme.de")?),
+).await?;</pre></div>
+          <p>To copy a tenant, set <code>copy_of</code>. The crate copies the database with PostgreSQL <code>TEMPLATE</code>.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>staging.rs</b></div><pre class="hl-rust">let mut new = NewTenant::new(TenantId::new("acme-staging")?, "Acme (staging)");
+new.copy_of = Some(acme.clone());
+provision::create(new).await?;</pre></div>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>domains.rs</b></div><pre class="hl-rust">tenant.add_domain(&amp;Domain::parse("portal.acme.de")?).await?;   // Err(DomainTaken) if used
+tenant.remove_domain(&amp;Domain::parse("app.acme.de")?).await?;
+tenant.domains().await?;          // primary domain first
+tenant.primary_domain().await?;
+
+provision::delete(tenant).await?; // deletes the database and the tenant</pre></div>
+          <ul class="facts">
+            <li>A tenant ID has a maximum of 63 characters: <code>a-z</code>, <code>0-9</code>, <code>-</code>, and <code>_</code>.</li>
+            <li>If the database already exists, <code>create</code> fails. The crate does not use a database that it did not create.</li>
+          </ul>
+        </article>
+
+        <article class="doc" id="d-commands">
+          <h3>Commands</h3>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Command</th><th>Result</th></tr></thead>
+              <tbody>
+                <tr><td><code>tenants:list</code></td><td>Shows the ID, status, name, and domains of each tenant.</td></tr>
+                <tr><td><code>tenants:create &lt;id&gt; &lt;name&gt; --domain &lt;host&gt;</code></td><td>Creates a tenant. The first domain is the primary domain.</td></tr>
+                <tr><td><code>tenants:migrate [--tenant &lt;id&gt;] [--concurrency &lt;n&gt;]</code></td><td>Migrates the tenant databases.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Your own commands can take a tenant ID and use <code>tenancy::run</code>:</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/console/remind.rs</b></div><pre class="hl-rust">#[command("contracts:remind")]
+pub async fn remind(#[arg(long)] tenant: String, console: &amp;mut Console) -&gt; laravel::Result&lt;()&gt; {
+    let tenant = Tenant::find_or_fail(&amp;TenantId::new(tenant)?).await?;
+    let sent = tenancy::run(&amp;tenant, reminders::send_due()).await??;
+    console.success(format!("{sent} reminder(s) sent"));
+    Ok(())
+}</pre></div>
+        </article>
+
+        <article class="doc" id="d-tests">
+          <h3>Tests</h3>
+          <p>The tests need a PostgreSQL server. Create two tenants in each test. Put data in tenant A. Then make sure that tenant B cannot see the data.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>tests/properties.rs</b></div><pre class="hl-rust">#[laravel::test(app = common::create)]
+async fn properties_are_per_tenant(app: Application) {
+    let (a, b) = (common::tenant("a").await, common::tenant("b").await);
+
+    tenancy::run(&amp;a, PropertyFactory::new().create()).await.unwrap().unwrap();
+
+    app.get("/properties").header("host", format!("{}.test", a.id)).await
+        .assert_ok().assert_json_count_at("data", 1);
+    app.get("/properties").header("host", format!("{}.test", b.id)).await
+        .assert_ok().assert_json_count_at("data", 0);
+
+    common::cleanup([a, b]).await;
+}</pre></div>
+          <p>The crate has a full example in <code>tests/common/mod.rs</code>. The example makes unique tenant IDs and deletes the test databases.</p>
+        </article>
+
+        <article class="doc" id="d-errors">
+          <h3>Errors</h3>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Error</th><th>Cause</th></tr></thead>
+              <tbody>
+                <tr><td><code>NoTenant</code></td><td>The code runs outside a tenant scope.</td></tr>
+                <tr><td><code>UnknownTenant</code></td><td>No tenant has this ID.</td></tr>
+                <tr><td><code>NotReady</code></td><td>The tenant status is <code>pending</code> or <code>failed</code>.</td></tr>
+                <tr><td><code>TenantExists</code></td><td>A tenant with this ID already exists.</td></tr>
+                <tr><td><code>DomainTaken</code></td><td>A different tenant has this domain.</td></tr>
+                <tr><td><code>InvalidTenantId</code></td><td>The ID has characters that are not permitted.</td></tr>
+                <tr><td><code>InvalidDomain</code></td><td>The text is not a correct host name.</td></tr>
+                <tr><td><code>Misconfigured</code></td><td>The configuration is not correct. The message gives the problem.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </article>
+
+      </div>
+    </div>
+  </div>
+</section>
+
+<section>
+  <div class="wrap">
+    <span class="label">Status</span>
+    <h2>Prototype status</h2>
+    <p class="intro">The requirements come from an application with more than 40 tenants. The integration tests run against a real PostgreSQL server.</p>
+    <div class="status">
+      <div class="card done">
+        <h3>Tested</h3>
+        <ul>
+          <li>Isolation of tenant data</li>
+          <li>Queries without a tenant</li>
+          <li>40 concurrent tenant scopes</li>
+          <li>Tenant identification from the host</li>
+          <li>Queued jobs, cache, URLs, and spawned tasks</li>
+          <li>Tenant creation and tenant migrations</li>
+          <li>Configuration checks at boot</li>
+        </ul>
+      </div>
+      <div class="card todo">
+        <h3>Not done</h3>
+        <ul>
+          <li>A PostgreSQL role for each tenant</li>
+          <li>A storage disk for each tenant</li>
+          <li>A limit on open connection pools</li>
+          <li>A schedule for each tenant</li>
+          <li>A test kit for leak tests</li>
+        </ul>
+      </div>
+    </div>
+  </div>
+</section>
+
+<footer>
+  <div class="wrap">
+    <span>laravel-tenants 0.1.0 · Laravel Rust 0.1.4 · PostgreSQL</span>
+    <a href="https://github.com/mateffy/laravel-rust-tenants">GitHub</a>
+  </div>
+</footer>
+
+<script>
+  // Small highlighter for the documentation code blocks.
+  const rules = {
+    "hl-rust": /(\/\/.*)|("(?:[^"\\]|\\.)*")|\b(async|fn|let|mut|pub|struct|impl|use|await|move|match|if|for|in|self|Self|Ok|Err|Some|None)\b|\b([a-z_][a-z0-9_]*!?)(?=\()|\b(\d+)\b/g,
+    "hl-sh": /(#.*)|("(?:[^"\\]|\\.)*")|(^\$|\blaravel\b)|(--[a-z-]+)|(=)/gm,
+  };
+  const esc = t => t.replace(/&/g, "&amp;").replace(/</g, "&lt;");
+  for (const [cls, re] of Object.entries(rules)) {
+    for (const pre of document.querySelectorAll("pre." + cls)) {
+      const text = pre.textContent;
+      let out = "", last = 0;
+      for (const m of text.matchAll(re)) {
+        out += esc(text.slice(last, m.index));
+        const kind = m[1] ? "c" : m[2] ? "s" : m[3] ? "k" : m[4] ? "f" : "n";
+        out += `<span class="${kind}">${esc(m[0])}</span>`;
+        last = m.index + m[0].length;
+      }
+      pre.innerHTML = out + esc(text.slice(last));
+    }
+  }
+</script>
+</body>
+</html>
