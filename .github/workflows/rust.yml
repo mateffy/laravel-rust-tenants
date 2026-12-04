@@ -2,21 +2,66 @@ name: Rust
 
 on:
   push:
-    branches: [ "main" ]
+    branches: ["main"]
   pull_request:
-    branches: [ "main" ]
+    branches: ["main"]
 
 env:
   CARGO_TERM_COLOR: always
 
 jobs:
-  build:
-
+  lint:
     runs-on: ubuntu-latest
-
     steps:
-    - uses: actions/checkout@v4
-    - name: Build
-      run: cargo build --verbose
-    - name: Run tests
-      run: cargo test --verbose
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo fmt --check
+      - run: cargo clippy --all-targets -- -D warnings
+      - name: Build each database feature on its own
+        run: |
+          for feature in postgres mysql sqlite; do
+            cargo check --no-default-features --features "$feature"
+          done
+
+  test:
+    runs-on: ubuntu-latest
+    strategy:
+      fail-fast: false
+      matrix:
+        driver: [sqlite, postgres, mysql, mariadb]
+    services:
+      postgres:
+        image: ${{ matrix.driver == 'postgres' && 'postgres:17' || '' }}
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      mysql:
+        image: ${{ matrix.driver == 'mysql' && 'mysql:8.4' || matrix.driver == 'mariadb' && 'mariadb:11' || '' }}
+        env:
+          MYSQL_ROOT_PASSWORD: secret
+          MARIADB_ROOT_PASSWORD: secret
+        ports: ["33306:3306"]
+    env:
+      # MariaDB uses the MySQL adapter and test setup.
+      TENANCY_TEST_DRIVER: ${{ matrix.driver == 'mariadb' && 'mysql' || matrix.driver }}
+      TENANCY_TEST_MYSQL: ${{ matrix.driver == 'mariadb' && 'mariadb://root:secret@127.0.0.1:33306' || 'mysql://root:secret@127.0.0.1:33306' }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.driver }}
+      - name: Wait for MySQL
+        if: matrix.driver == 'mysql' || matrix.driver == 'mariadb'
+        run: |
+          for i in $(seq 1 60); do
+            nc -z 127.0.0.1 33306 && sleep 5 && exit 0
+            sleep 2
+          done
+          exit 1
+      - run: cargo test
