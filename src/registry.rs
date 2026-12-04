@@ -2,8 +2,8 @@
 
 use std::fmt;
 
-use laravel::db::sqlx::{Postgres, Row, postgres::PgRow};
-use laravel::db::{self, Connection};
+use laravel::db::{self, AnyConnection, col, values};
+use laravel::time::Timestamp;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -54,24 +54,43 @@ pub struct Tenant {
     database_name: Option<String>,
 }
 
+#[derive(db::FromRow)]
+struct TenantRow {
+    id: String,
+    name: String,
+    data: Value,
+    status: String,
+    database_name: Option<String>,
+}
+
+const COLUMNS: [&str; 5] = ["id", "name", "data", "status", "database_name"];
+
 /// The central connection, by name. Central code uses this instead of the default connection.
-pub fn central() -> Result<Connection<Postgres>> {
-    Ok(db::connection_for::<Postgres>(&config().central_connection)?)
+pub fn central() -> Result<AnyConnection> {
+    Ok(db::connection(&config().central_connection)?)
 }
 
 pub(crate) fn config() -> TenancyConfig {
     laravel::config().section::<TenancyConfig>().clone()
 }
 
+fn tenants() -> db::Builder {
+    db::table("tenants").connection(config().central_connection)
+}
+
+fn domains() -> db::Builder {
+    db::table("tenant_domains").connection(config().central_connection)
+}
+
 impl Tenant {
     pub async fn find(id: &TenantId) -> Result<Option<Self>> {
-        let row = central()?
-            .query("SELECT id, name, data, status, database_name FROM tenants WHERE id = $1")
-            .bind(id.as_str())
-            .select_one()
+        let row: Option<TenantRow> = tenants()
+            .select(COLUMNS)
+            .filter(col("id").eq(id.as_str()))
+            .first()
             .await?;
 
-        row.map(|row| Self::from_row(&row)).transpose()
+        row.map(Self::from_row).transpose()
     }
 
     pub async fn find_or_fail(id: &TenantId) -> Result<Self> {
@@ -80,19 +99,15 @@ impl Tenant {
 
     /// Every tenant, ordered by id.
     pub async fn all() -> Result<Vec<Self>> {
-        let rows = central()?
-            .query("SELECT id, name, data, status, database_name FROM tenants ORDER BY id")
-            .select()
-            .await?;
+        let rows: Vec<TenantRow> = tenants().select(COLUMNS).order_by("id").get().await?;
 
-        rows.iter().map(Self::from_row).collect()
+        rows.into_iter().map(Self::from_row).collect()
     }
 
     pub(crate) async fn id_for_domain(domain: &Domain) -> Result<Option<TenantId>> {
-        let id: Option<String> = central()?
-            .query("SELECT tenant_id FROM tenant_domains WHERE domain = $1")
-            .bind(domain.as_str())
-            .scalar()
+        let id: Option<String> = domains()
+            .filter(col("domain").eq(domain.as_str()))
+            .value("tenant_id")
             .await?;
 
         id.map(TenantId::new).transpose()
@@ -100,18 +115,15 @@ impl Tenant {
 
     /// The tenant's domains, primary first.
     pub async fn domains(&self) -> Result<Vec<Domain>> {
-        let rows = central()?
-            .query(
-                "SELECT domain FROM tenant_domains WHERE tenant_id = $1 \
-                 ORDER BY is_primary DESC, created_at, domain",
-            )
-            .bind(self.id.as_str())
-            .select()
+        let names: Vec<String> = domains()
+            .filter(col("tenant_id").eq(self.id.as_str()))
+            .order_by(col("is_primary").desc())
+            .order_by("created_at")
+            .order_by("domain")
+            .pluck("domain")
             .await?;
 
-        rows.iter()
-            .map(|row| Domain::parse(&row.try_get::<String, _>("domain")?))
-            .collect()
+        names.iter().map(|name| Domain::parse(name)).collect()
     }
 
     pub async fn primary_domain(&self) -> Result<Option<Domain>> {
@@ -120,30 +132,32 @@ impl Tenant {
 
     /// Adds a domain. The first domain a tenant gets becomes its primary domain.
     pub async fn add_domain(&self, domain: &Domain) -> Result<()> {
-        let inserted = central()?
-            .query(
-                "INSERT INTO tenant_domains (domain, tenant_id, is_primary, created_at) \
-                 VALUES ($1, $2, NOT EXISTS (SELECT 1 FROM tenant_domains WHERE tenant_id = $2), now()) \
-                 ON CONFLICT (domain) DO NOTHING",
-            )
-            .bind(domain.as_str())
-            .bind(self.id.as_str())
-            .statement()
-            .await?;
+        let is_primary = !domains().filter(col("tenant_id").eq(self.id.as_str())).exists().await?;
+        let now = Timestamp::now();
 
-        if inserted.rows_affected() == 0 {
-            return Err(Error::DomainTaken(domain.clone()));
+        let inserted = domains()
+            .insert(values! {
+                domain: domain.as_str(),
+                tenant_id: self.id.as_str(),
+                is_primary: is_primary,
+                created_at: now,
+                updated_at: now,
+            })
+            .await;
+
+        match inserted {
+            Ok(_) => {}
+            Err(error) if db::is_unique_violation(&error) => return Err(Error::DomainTaken(domain.clone())),
+            Err(error) => return Err(error.into()),
         }
         crate::resolver::forget(domain);
         Ok(())
     }
 
     pub async fn remove_domain(&self, domain: &Domain) -> Result<()> {
-        central()?
-            .query("DELETE FROM tenant_domains WHERE domain = $1 AND tenant_id = $2")
-            .bind(domain.as_str())
-            .bind(self.id.as_str())
-            .statement()
+        domains()
+            .filter(col("domain").eq(domain.as_str()) & col("tenant_id").eq(self.id.as_str()))
+            .delete()
             .await?;
         crate::resolver::forget(domain);
         Ok(())
@@ -164,31 +178,30 @@ impl Tenant {
     }
 
     pub(crate) async fn insert(id: &TenantId, name: &str, data: &Value, database_name: Option<&str>) -> Result<Self> {
-        let row = central()?
-            .query(
-                "INSERT INTO tenants (id, name, data, status, database_name, created_at, updated_at) \
-                 VALUES ($1, $2, $3, 'pending', $4, now(), now()) ON CONFLICT (id) DO NOTHING \
-                 RETURNING id, name, data, status, database_name",
-            )
-            .bind(id.as_str())
-            .bind(name)
-            .bind(data)
-            .bind(database_name)
-            .select_one()
-            .await?;
+        let now = Timestamp::now();
+        let inserted = tenants()
+            .insert(values! {
+                id: id.as_str(),
+                name: name,
+                data: data.clone(),
+                status: TenantStatus::Pending.as_str(),
+                database_name: database_name,
+                created_at: now,
+                updated_at: now,
+            })
+            .await;
 
-        match row {
-            Some(row) => Self::from_row(&row),
-            None => Err(Error::TenantExists(id.clone())),
+        match inserted {
+            Ok(_) => Self::find_or_fail(id).await,
+            Err(error) if db::is_unique_violation(&error) => Err(Error::TenantExists(id.clone())),
+            Err(error) => Err(error.into()),
         }
     }
 
     pub(crate) async fn set_status(&mut self, status: TenantStatus) -> Result<()> {
-        central()?
-            .query("UPDATE tenants SET status = $1, updated_at = now() WHERE id = $2")
-            .bind(status.as_str())
-            .bind(self.id.as_str())
-            .statement()
+        tenants()
+            .filter(col("id").eq(self.id.as_str()))
+            .update(values! { status: status.as_str(), updated_at: Timestamp::now() })
             .await?;
         self.status = status;
         Ok(())
@@ -199,21 +212,19 @@ impl Tenant {
         for domain in self.domains().await? {
             crate::resolver::forget(&domain);
         }
-        central()?
-            .query("DELETE FROM tenants WHERE id = $1")
-            .bind(self.id.as_str())
-            .statement()
-            .await?;
+        // Not left to `ON DELETE CASCADE`: SQLite enforces foreign keys only when they are on.
+        domains().filter(col("tenant_id").eq(self.id.as_str())).delete().await?;
+        tenants().filter(col("id").eq(self.id.as_str())).delete().await?;
         Ok(())
     }
 
-    fn from_row(row: &PgRow) -> Result<Self> {
+    fn from_row(row: TenantRow) -> Result<Self> {
         Ok(Self {
-            id: TenantId::new(row.try_get::<String, _>("id")?)?,
-            name: row.try_get("name")?,
-            data: row.try_get("data")?,
-            status: TenantStatus::parse(&row.try_get::<String, _>("status")?),
-            database_name: row.try_get("database_name")?,
+            id: TenantId::new(row.id)?,
+            name: row.name,
+            data: row.data,
+            status: TenantStatus::parse(&row.status),
+            database_name: row.database_name,
         })
     }
 }

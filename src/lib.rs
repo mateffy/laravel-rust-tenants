@@ -2,6 +2,9 @@
 //!
 //! The tenant is an immutable value scoped to a future, never global state. See `CONCEPT.md`.
 
+#[cfg(not(any(feature = "postgres", feature = "mysql", feature = "sqlite")))]
+compile_error!("enable at least one database feature: `postgres`, `mysql`, or `sqlite`");
+
 pub mod cache;
 mod config;
 mod context;
@@ -46,6 +49,8 @@ pub enum Error {
     Misconfigured(String),
     #[error(transparent)]
     Database(#[from] laravel::db::sqlx::Error),
+    #[error("tenant database file: {0}")]
+    Io(#[from] std::io::Error),
     #[error("{0}")]
     Laravel(laravel::Error),
 }

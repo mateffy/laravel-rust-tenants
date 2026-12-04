@@ -146,11 +146,7 @@ impl RecordNote {
     }
 
     async fn handle(self) -> laravel::Result<()> {
-        db::default_connection()?
-            .query("INSERT INTO notes (body) VALUES ($1)")
-            .bind(self.body)
-            .statement()
-            .await?;
+        db::table("notes").insert(db::values! { body: self.body }).await?;
         Ok(())
     }
 }
@@ -163,21 +159,13 @@ pub struct ForgotTheTenant {
 #[job]
 impl ForgotTheTenant {
     async fn handle(self) -> laravel::Result<()> {
-        db::default_connection()?
-            .query("INSERT INTO notes (body) VALUES ($1)")
-            .bind(self.body)
-            .statement()
-            .await?;
+        db::table("notes").insert(db::values! { body: self.body }).await?;
         Ok(())
     }
 }
 
 async fn note_count() -> laravel::Result<i64> {
-    let count: Option<i64> = db::default_connection()?
-        .query("SELECT count(*) FROM notes")
-        .scalar()
-        .await?;
-    Ok(count.unwrap_or_default())
+    Ok(db::table("notes").count().await? as i64)
 }
 
 #[laravel::test(app = create)]

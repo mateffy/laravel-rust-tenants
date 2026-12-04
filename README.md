@@ -1,6 +1,6 @@
 # laravel-tenants
 
-Database-per-tenant multi-tenancy for Laravel Rust, on Postgres.
+Database-per-tenant multi-tenancy for Laravel Rust, on PostgreSQL, MySQL, MariaDB, or SQLite.
 
 Every tenant gets its own database. The tenant is never global state: it's an immutable value scoped to one piece of async work. Outside that scope, queries **fail** instead of going somewhere else.
 
@@ -20,19 +20,20 @@ Invoice::query().get().await           // Err: no tenant, the default connection
 
 1. [How it works](#how-it-works)
 2. [Setup](#setup)
-3. [Identifying tenants in HTTP](#identifying-tenants-in-http)
-4. [Tenant and central code](#tenant-and-central-code)
-5. [Jobs](#jobs)
-6. [Cache](#cache)
-7. [URLs](#urls)
-8. [Background tasks](#background-tasks)
-9. [Migrations](#migrations)
-10. [Creating and deleting tenants](#creating-and-deleting-tenants)
-11. [Commands](#commands)
-12. [Testing your app](#testing-your-app)
-13. [Rules of thumb](#rules-of-thumb)
-14. [API reference](#api-reference)
-15. [Limitations](#limitations)
+3. [Databases](#databases)
+4. [Identifying tenants in HTTP](#identifying-tenants-in-http)
+5. [Tenant and central code](#tenant-and-central-code)
+6. [Jobs](#jobs)
+7. [Cache](#cache)
+8. [URLs](#urls)
+9. [Background tasks](#background-tasks)
+10. [Migrations](#migrations)
+11. [Creating and deleting tenants](#creating-and-deleting-tenants)
+12. [Commands](#commands)
+13. [Testing your app](#testing-your-app)
+14. [Rules of thumb](#rules-of-thumb)
+15. [API reference](#api-reference)
+16. [Limitations](#limitations)
 
 ---
 
@@ -78,6 +79,18 @@ laravel-tenants = { git = "https://github.com/mateffy/laravel-rust-tenants" }
 laravel-rust = { version = "0.1", features = ["database-postgres", /* … */] }
 ```
 
+The default feature is `postgres`. For a different database, turn off the default features and select the database:
+
+```toml
+laravel-tenants = { git = "https://github.com/mateffy/laravel-rust-tenants", default-features = false, features = ["sqlite"] }
+```
+
+| Feature | Databases |
+|---|---|
+| `postgres` | PostgreSQL |
+| `mysql` | MySQL and MariaDB |
+| `sqlite` | SQLite |
+
 The package is called `laravel-tenants`. Its library is called `tenancy`, so you import it as `tenancy`:
 
 ```rust
@@ -92,7 +105,8 @@ tenancy::run(&tenant, work()).await?;
 # The central database
 DB_CENTRAL_URL=postgres://app:secret@127.0.0.1:5432/immocore
 
-# Where tenant databases live (server only, no database name)
+# Where tenant databases live: a server without a database name, or a directory for SQLite.
+# The scheme selects the adapter (see "Databases").
 TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432
 TENANCY_DATABASE_PREFIX=tenant_          # acme → tenant_acme
 TENANCY_CENTRAL_DOMAINS=immocore.de,admin.immocore.de
@@ -111,7 +125,7 @@ DB_QUEUE_FAILED_CONNECTION=central
 | Variable | Default | Meaning |
 |---|---|---|
 | `TENANCY_CENTRAL_CONNECTION` | `central` | the connection holding `tenants` and `tenant_domains` |
-| `TENANCY_DATABASE_SERVER` | — | server URL for tenant databases |
+| `TENANCY_DATABASE_SERVER` | — | the server for tenant databases (`postgres://…`, `mysql://…`, `mariadb://…`), or a directory for SQLite files (`sqlite://storage/tenants`) |
 | `TENANCY_DATABASE_PREFIX` | `tenant_` | prefix for generated database names |
 | `TENANCY_POOL_SIZE` | `5` | pool size per tenant database |
 | `TENANCY_CENTRAL_DOMAINS` | — | comma-separated hosts that serve the central app |
@@ -192,6 +206,36 @@ database/
   migrations/           central tables (users, oauth, …)
   tenant_migrations/    tenant tables (properties, contracts, …)
 ```
+
+---
+
+## Databases
+
+The scheme of `TENANCY_DATABASE_SERVER` selects the adapter. The adapter creates, copies, and drops tenant databases. All other code is the same for each database.
+
+| Adapter | `TENANCY_DATABASE_SERVER` | A tenant database is |
+|---|---|---|
+| PostgreSQL | `postgres://user:pass@host:5432` | a database on the server |
+| MySQL, MariaDB | `mysql://user:pass@host:3306`, `mariadb://…` | a database (schema) on the server |
+| SQLite | `sqlite://storage/tenants` | the file `storage/tenants/<name>.sqlite` |
+
+A relative SQLite directory is relative to the application. Query parameters on a server URL, such as `?sslmode=require`, stay on each tenant URL.
+
+| Operation | PostgreSQL | MySQL, MariaDB | SQLite |
+|---|---|---|---|
+| Create | `CREATE DATABASE … TEMPLATE template0` | `CREATE DATABASE … utf8mb4` | Creates an empty file |
+| Copy (`copy_of`) | `CREATE DATABASE … TEMPLATE <source>` | Creates the database, then copies each table and its rows | `VACUUM INTO` |
+| Drop | Ends the sessions, then `DROP DATABASE` | Ends the sessions (`KILL`), then `DROP DATABASE` | Deletes the file and its `-wal`, `-shm`, and `-journal` files |
+| Admin connection | The `postgres` database on the server | The server without a database | Not necessary |
+
+The differences between the adapters:
+
+- **Copy on PostgreSQL** disconnects all sessions of the source tenant first. PostgreSQL cannot copy a database that has open connections.
+- **Copy on MySQL** copies tables and rows only. It does not copy views, triggers, or stored routines. A large tenant takes more time than on PostgreSQL.
+- **One primary domain** for each tenant: a partial unique index enforces this on PostgreSQL and SQLite. MySQL has no partial indexes, so there only the registry enforces it.
+- **The central database** can use a different driver from the tenant databases. For example, the central tables can be on PostgreSQL and the tenants on SQLite.
+
+The database user must have permission to create and drop databases. SQLite needs write access to the directory.
 
 ---
 
@@ -491,7 +535,7 @@ insert (pending) ─► CREATE DATABASE ─► migrate ─► ready ─► add d
 ```
 
 - **It never adopts a database it didn't create.** If `tenant_acme` already exists, provisioning fails.
-- **Cloning a tenant** (immocore's `tenant:clone`): set `copy_of`. The database is copied with `CREATE DATABASE … TEMPLATE`, which first disconnects the source's sessions.
+- **Cloning a tenant** (immocore's `tenant:clone`): set `copy_of`. Each adapter copies the database in its own way. Refer to [Databases](#databases).
 
   ```rust
   let mut new = NewTenant::new(TenantId::new("acme-staging")?, "Acme (staging)");
@@ -500,7 +544,7 @@ insert (pending) ─► CREATE DATABASE ─► migrate ─► ready ─► add d
   ```
 - **Custom database name**: `database_name` on the row overrides `prefix + id`. immocore needs this for `dev → tenant_scholl_prod`. There's no builder for it yet; set it in the row.
 - **Domains**: `tenant.add_domain(&domain)` (the first one becomes primary; `Err(DomainTaken)` if another tenant has it), `tenant.remove_domain(&domain)` (takes effect immediately; the resolver cache is cleared).
-- **Delete**: `provision::delete(tenant)` drops the database and the registry row (domains cascade).
+- **Delete**: `provision::delete(tenant)` drops the database, the domains, and the registry row.
 
 Tenant ids are slugs: `[a-z0-9][a-z0-9_-]`, at most 63 characters. `TenantId` and `Domain` are validated newtypes, and they're the only way a name reaches SQL.
 
@@ -530,7 +574,7 @@ pub async fn remind(#[arg(long)] tenant: String, console: &mut Console) -> larav
 
 ## Testing your app
 
-Tests need a Postgres server. Point the app at a throw-away central database, and use a distinct prefix so test tenants can't collide with real ones:
+Point the app at a throw-away central database, and use a distinct prefix so test tenants can't collide with real ones. SQLite needs no server, so it is the fastest choice for tests:
 
 ```rust
 // tests/common/mod.rs
@@ -538,11 +582,11 @@ pub fn configure() -> ApplicationBuilder {
     app::configure()
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
-            ("TENANCY_DATABASE_SERVER", "postgres://postgres@127.0.0.1:5432".to_owned()),
+            ("TENANCY_DATABASE_SERVER", format!("sqlite://{}/tenants", env!("CARGO_TARGET_TMPDIR"))),
             ("TENANCY_DATABASE_PREFIX", "test_".to_owned()),
             ("TENANCY_CENTRAL_DOMAINS", "central.test".to_owned()),
             ("TENANCY_RESOLVER_TTL_SECONDS", "0".to_owned()),
-            ("DB_CENTRAL_URL", "postgres://postgres@127.0.0.1:5432/app_test".to_owned()),
+            ("DB_CENTRAL_URL", format!("sqlite://{}/central.sqlite?mode=rwc", env!("CARGO_TARGET_TMPDIR"))),
         ])
 }
 
@@ -575,18 +619,26 @@ async fn properties_are_per_tenant(app: Application) {
 
 `tests/common/mod.rs` in this crate is a full working example:
 
-- it sets up the central database under an advisory lock, so tests can run in parallel;
+- it runs the same tests on each database;
+- it creates and migrates the central database one time for each test process;
 - it generates unique ids;
 - it cleans up after itself.
 
 Running this crate's own tests:
 
 ```bash
-cargo test -p laravel-tenants                                     # needs Postgres on 127.0.0.1:5432
-TENANCY_TEST_SERVER=postgres://user:pw@host:5432 cargo test -p laravel-tenants
+cargo test -p laravel-tenants                                # SQLite, no server necessary
+TENANCY_TEST_DRIVER=postgres cargo test -p laravel-tenants   # postgres://postgres@127.0.0.1:5432
+TENANCY_TEST_DRIVER=mysql cargo test -p laravel-tenants      # mysql://root:secret@127.0.0.1:33306
 ```
 
-They create `tenancy_test_central` plus one database per test tenant, and drop the tenant databases afterwards. A run that panics can leave `tenancy_test_*` databases behind; drop them by hand.
+To use a different server, set `TENANCY_TEST_POSTGRES` or `TENANCY_TEST_MYSQL` to its URL. To start a MySQL server for the tests:
+
+```bash
+docker run -d --name laravel-tenants-mysql -e MYSQL_ROOT_PASSWORD=secret -p 127.0.0.1:33306:3306 mysql:8.4
+```
+
+The tests create `tenancy_test_central` and one database for each test tenant. They drop the tenant databases at the end. If a test panics, it can leave `tenancy_test_*` databases. Drop them manually.
 
 ---
 
@@ -622,7 +674,8 @@ They create `tenancy_test_central` plus one database per test tenant, and drop t
 | `migrate::{migrate, migrate_many, for_each_tenant}` | migrations and fan-out |
 | `provision::{create, delete, NewTenant}` | lifecycle |
 | `database::{exists, create, create_from, drop, disconnect, connection_name}` | low-level DB management |
-| `registry::central()` | the central Postgres connection |
+| `database::Adapter` | `Postgres`, `MySql`, `Sqlite`; `Adapter::current()`, `Adapter::for_url(url)` |
+| `registry::central()` | the central connection (`AnyConnection`) |
 | `Error` | `NoTenant`, `UnknownTenant`, `NotReady`, `DomainTaken`, `TenantExists`, `Misconfigured`, … |
 
 ---
@@ -631,10 +684,10 @@ They create `tenancy_test_central` plus one database per test tenant, and drop t
 
 This is a prototype. Not done yet, in planned order (details in [`CONCEPT.md` §8](CONCEPT.md#8-prototype-status-2026-12-02)):
 
-1. **Per-tenant Postgres roles.** All tenants currently share one DB user, so isolation rests on the connection scoping. Separate roles would make another tenant's database unreachable even after a bug.
+1. **A database user for each tenant** (PostgreSQL and MySQL). All tenants currently share one database user, so isolation rests on the connection scoping. Separate users would make another tenant's database unreachable even after a bug. SQLite has no users, so there only file permissions apply.
 2. A `current_database()` assertion on tenant connections.
 3. Tenant storage disks (local path and S3 prefix).
-4. **Pool eviction.** One pool per tenant is kept open forever: 40 tenants × 5 connections = 200 connections. For now, size `TENANCY_POOL_SIZE` and Postgres `max_connections` accordingly, or use PgBouncer.
+4. **Pool eviction.** One pool per tenant is kept open forever: 40 tenants × 5 connections = 200 connections. For now, set `TENANCY_POOL_SIZE` and the `max_connections` of the server to match, or use a connection pooler such as PgBouncer or ProxySQL.
 5. Signed tenant URLs and the central-domain OAuth handoff.
 6. `tenants:run` and per-tenant scheduling. For now, schedule a central task that calls `for_each_tenant`.
 7. A test kit, and cleanup for test tenants when a test panics.
@@ -645,4 +698,4 @@ Framework gaps it works around:
 - **Jobs**: there's no global job middleware hook, so every tenant job must add `jobs::scoped` itself.
 - **URLs**: there's no scoped URL origin, which is why `tenancy::url` exists alongside `laravel::url`.
 
-Not planned: subdomain, path or header identification; single-database mode; resource syncing.
+Not planned: subdomain, path or header identification; single-database mode; resource syncing. A PostgreSQL "schema per tenant" adapter is possible later. It uses fewer connections, but it changes the schema of each connection, so it must be opt-in.

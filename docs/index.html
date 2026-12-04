@@ -135,6 +135,7 @@
   .feature .window { box-shadow: var(--shadow-sm); margin-top: auto; }
   .feature pre { font-size: 13px; padding: 14px 16px; }
   .f-yellow { background: var(--yellow); }
+  .feature.wide { grid-column: 1 / -1; }
   .f-pink { background: var(--pink); }
   .f-blue { background: var(--blue); }
   .f-green { background: var(--green); }
@@ -241,14 +242,14 @@
     <div class="hero-top">
       <div class="tags">
         <span class="sticker pink">Laravel Rust</span>
-        <span class="sticker blue">PostgreSQL</span>
+        <span class="sticker blue">PostgreSQL · MySQL · SQLite</span>
         <span class="sticker white">v0.1 prototype</span>
       </div>
       <h1><span class="hl">Isolated databases</span> for&nbsp;your&nbsp;tenants, <span class="nowrap">one <span class="laravel"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M23.642 5.43a.364.364 0 01.014.1v5.149c0 .135-.073.26-.189.326l-4.323 2.49v4.934a.378.378 0 01-.188.326L9.93 23.949a.316.316 0 01-.066.027c-.008.002-.016.008-.024.01a.348.348 0 01-.192 0c-.011-.002-.02-.008-.03-.012-.02-.008-.042-.014-.062-.025L.533 18.755a.376.376 0 01-.189-.326V2.974c0-.033.005-.066.014-.098.003-.012.01-.02.014-.032a.369.369 0 01.023-.058c.004-.013.015-.022.023-.033l.033-.045c.012-.01.025-.018.037-.027.014-.012.027-.024.041-.034H.53L5.043.05a.375.375 0 01.375 0L9.93 2.647h.002c.015.01.027.021.04.033l.038.027c.013.014.02.03.033.045.008.011.02.021.025.033.01.02.017.038.024.058.003.011.01.021.013.032.01.031.014.064.014.098v9.652l3.76-2.164V5.527c0-.033.004-.066.013-.098.003-.01.01-.02.013-.032a.487.487 0 01.024-.059c.007-.012.018-.02.025-.033.012-.015.021-.03.033-.043.012-.012.025-.02.037-.028.014-.01.026-.023.041-.032h.001l4.513-2.598a.375.375 0 01.375 0l4.513 2.598c.016.01.027.021.042.031.012.01.025.018.036.028.013.014.022.03.034.044.008.012.019.021.024.033.011.02.018.04.024.06.006.01.012.021.015.032zm-.74 5.032V6.179l-1.578.908-2.182 1.256v4.283zm-4.51 7.75v-4.287l-2.147 1.225-6.126 3.498v4.325zM1.093 3.624v14.588l8.273 4.761v-4.325l-4.322-2.445-.002-.003H5.04c-.014-.01-.025-.021-.04-.031-.011-.01-.024-.018-.035-.027l-.001-.002c-.013-.012-.021-.025-.031-.04-.01-.011-.021-.022-.028-.036h-.002c-.008-.014-.013-.031-.02-.047-.006-.016-.014-.027-.018-.043a.49.49 0 01-.008-.057c-.002-.014-.006-.027-.006-.041V5.789l-2.18-1.257zM5.23.81L1.47 2.974l3.76 2.164 3.758-2.164zm1.956 13.505l2.182-1.256V3.624l-1.58.91-2.182 1.255v9.435zm11.581-10.95l-3.76 2.163 3.76 2.163 3.759-2.164zm-.376 4.978L16.21 7.087 14.63 6.18v4.283l2.182 1.256 1.58.908zm-8.65 9.654l5.514-3.148 2.756-1.572-3.757-2.163-4.323 2.489-3.941 2.27z"/></svg>Laravel</span> app.</span></h1>
     </div>
     <div class="hero-bottom">
       <div class="hero-copy">
-        <p class="lead">Build SaaS applications with Laravel Rust. Each customer gets a separate PostgreSQL database and separate domains. The data of one customer does not get to a different customer.</p>
+        <p class="lead">Build SaaS applications with Laravel Rust. Each customer gets a separate database and separate domains. The data of one customer does not get to a different customer. Use PostgreSQL, MySQL, MariaDB, or SQLite.</p>
         <div class="actions">
           <a class="btn yellow" href="#build">What you can build</a>
           <a class="btn" href="#install">Install</a>
@@ -302,7 +303,7 @@ tenancy::<span class="f">run</span>(&amp;beos, <span class="k">async</span> {
 
       <article class="feature f-blue">
         <h3>Separate customer data</h3>
-        <p>Each tenant database is a normal PostgreSQL database. You can back up, restore, export, or delete the data of one customer. The other customers do not change.</p>
+        <p>Each tenant database is a normal database on your server, or a SQLite file. You can back up, restore, export, or delete the data of one customer. The other customers do not change.</p>
       </article>
 
       <article class="feature f-green">
@@ -336,6 +337,16 @@ beos: nothing to migrate</pre></div>
       <article class="feature f-green">
         <h3>A central area for your team</h3>
         <p>Routes on your central domain have no tenant. Put the marketing site, the signup, and your admin area there. The admin area can open one tenant with <code>tenancy::run</code>.</p>
+      </article>
+
+      <article class="feature f-yellow wide">
+        <h3>Your database</h3>
+        <p>The same code runs on PostgreSQL, MySQL, MariaDB, and SQLite. The URL of the database server selects the adapter. Use SQLite for development and tests, without a server.</p>
+        <div class="hosts mono">
+          <div><span>postgres://db.internal:5432</span><b>a database for each tenant</b></div>
+          <div><span>mysql://db.internal:3306</span><b>a database for each tenant</b></div>
+          <div><span>sqlite://storage/tenants</span><b>a file for each tenant</b></div>
+        </div>
       </article>
     </div>
   </div>
@@ -405,7 +416,14 @@ beos: nothing to migrate</pre></div>
     <ol class="steps">
       <li>
         <div>
-          <p>In <code>src/config/database.rs</code>, set the default connection to <code>tenancy::NO_TENANT</code>. Then add the <code>central</code> connection.</p>
+          <p>Add the crate to <code>Cargo.toml</code>. Select the feature of your database: <code>postgres</code>, <code>mysql</code>, or <code>sqlite</code>.</p>
+          <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>Cargo.toml</b></div>
+<pre>laravel-tenants = { git = <span class="s">"https://github.com/mateffy/laravel-rust-tenants"</span>, features = [<span class="s">"postgres"</span>] }</pre></div>
+        </div>
+      </li>
+      <li>
+        <div>
+          <p>In <code>src/config/database.rs</code>, set the default connection to <code>tenancy::NO_TENANT</code>. Then add the <code>central</code> connection. Set <code>TENANCY_DATABASE_SERVER</code> in <code>.env</code>.</p>
           <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/config/database.rs</b></div>
 <pre>database.default = tenancy::NO_TENANT.<span class="f">to_owned</span>();
 database.<span class="f">add_connection</span>(<span class="s">"central"</span>, ConnectionConfig::<span class="f">new</span>(central_url));</pre></div>
@@ -456,6 +474,7 @@ database.<span class="f">add_connection</span>(<span class="s">"central"</span>,
     <div class="docs">
       <nav class="toc" aria-label="Documentation">
         <a href="#d-config">Configuration</a>
+        <a href="#d-databases">Databases</a>
         <a href="#d-identify">Identify tenants</a>
         <a href="#d-current">The current tenant</a>
         <a href="#d-run">Run code as a tenant</a>
@@ -481,7 +500,7 @@ database.<span class="f">add_connection</span>(<span class="s">"central"</span>,
             <table>
               <thead><tr><th>Variable</th><th>Default</th><th>Use</th></tr></thead>
               <tbody>
-                <tr><td><code>TENANCY_DATABASE_SERVER</code></td><td>none</td><td>The PostgreSQL server of the tenant databases, without a database name.</td></tr>
+                <tr><td><code>TENANCY_DATABASE_SERVER</code></td><td>none</td><td>The server of the tenant databases, without a database name. For SQLite, the directory of the tenant files. The scheme selects the adapter.</td></tr>
                 <tr><td><code>TENANCY_DATABASE_PREFIX</code></td><td><code>tenant_</code></td><td>The prefix of each tenant database name. The tenant <code>acme</code> gets <code>tenant_acme</code>.</td></tr>
                 <tr><td><code>TENANCY_CENTRAL_CONNECTION</code></td><td><code>central</code></td><td>The connection that has the <code>tenants</code> table.</td></tr>
                 <tr><td><code>TENANCY_CENTRAL_DOMAINS</code></td><td>none</td><td>The hosts of the central application, separated by commas.</td></tr>
@@ -491,7 +510,8 @@ database.<span class="f">add_connection</span>(<span class="s">"central"</span>,
             </table>
           </div>
           <p>The session, cache, and queue of the framework must use the central connection. If they do not, the application does not boot.</p>
-<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>.env</b></div><pre class="hl-sh">TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>.env</b></div><pre class="hl-sh"># postgres://, mysql://, mariadb://, or sqlite://storage/tenants
+TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432
 TENANCY_CENTRAL_DOMAINS=yourapp.com,admin.yourapp.com
 DB_CENTRAL_URL=postgres://app:secret@127.0.0.1:5432/yourapp
 
@@ -500,6 +520,39 @@ DB_CACHE_CONNECTION=central
 DB_CACHE_LOCK_CONNECTION=central
 DB_QUEUE_CONNECTION=central
 DB_QUEUE_FAILED_CONNECTION=central</pre></div>
+        </article>
+
+        <article class="doc" id="d-databases">
+          <h3>Databases</h3>
+          <p>The scheme of <code>TENANCY_DATABASE_SERVER</code> selects the adapter. The adapter creates, copies, and deletes the tenant databases. All other code is the same for each database.</p>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Adapter</th><th>Server URL</th><th>A tenant database is</th></tr></thead>
+              <tbody>
+                <tr><td>PostgreSQL</td><td><code>postgres://…</code></td><td>A database on the server</td></tr>
+                <tr><td>MySQL, MariaDB</td><td><code>mysql://…</code>, <code>mariadb://…</code></td><td>A database on the server</td></tr>
+                <tr><td>SQLite</td><td><code>sqlite://storage/tenants</code></td><td>The file <code>storage/tenants/&lt;name&gt;.sqlite</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>Enable the feature of your database. The default feature is <code>postgres</code>.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>Cargo.toml</b></div><pre class="hl-sh">[dependencies]
+laravel-tenants = { git = "https://github.com/mateffy/laravel-rust-tenants", default-features = false, features = ["sqlite"] }</pre></div>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Operation</th><th>PostgreSQL</th><th>MySQL, MariaDB</th><th>SQLite</th></tr></thead>
+              <tbody>
+                <tr><td>Create</td><td><code>CREATE DATABASE</code></td><td><code>CREATE DATABASE</code></td><td>Creates an empty file</td></tr>
+                <tr><td>Copy</td><td><code>TEMPLATE</code></td><td>Copies each table and its rows</td><td><code>VACUUM INTO</code></td></tr>
+                <tr><td>Delete</td><td>Stops the sessions, then <code>DROP DATABASE</code></td><td>Stops the sessions, then <code>DROP DATABASE</code></td><td>Deletes the file</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <ul class="facts">
+            <li>On MySQL, a copy does not include views, triggers, or stored routines.</li>
+            <li>The central database can use a different database from the tenants.</li>
+            <li>The database user must have permission to create and delete databases. SQLite needs write access to the directory.</li>
+          </ul>
         </article>
 
         <article class="doc" id="d-identify">
@@ -719,7 +772,7 @@ let tenant = provision::create(
         .domain(Domain::parse("acme.yourapp.com")?)
         .domain(Domain::parse("app.acme.de")?),
 ).await?;</pre></div>
-          <p>To copy a tenant, set <code>copy_of</code>. The crate copies the database with PostgreSQL <code>TEMPLATE</code>.</p>
+          <p>To copy a tenant, set <code>copy_of</code>. Each adapter copies the database in its own way. Refer to <a href="#d-databases">Databases</a>.</p>
 <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>staging.rs</b></div><pre class="hl-rust">let mut new = NewTenant::new(TenantId::new("acme-staging")?, "Acme (staging)");
 new.copy_of = Some(acme.clone());
 provision::create(new).await?;</pre></div>
@@ -759,7 +812,7 @@ pub async fn remind(#[arg(long)] tenant: String, console: &amp;mut Console) -&gt
 
         <article class="doc" id="d-tests">
           <h3>Tests</h3>
-          <p>The tests need a PostgreSQL server. Create two tenants in each test. Put data in tenant A. Then make sure that tenant B cannot see the data.</p>
+          <p>Use SQLite for tests. SQLite needs no server. Create two tenants in each test. Put data in tenant A. Then make sure that tenant B cannot see the data.</p>
 <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>tests/properties.rs</b></div><pre class="hl-rust">#[laravel::test(app = common::create)]
 async fn properties_are_per_tenant(app: Application) {
     let (a, b) = (common::tenant("a").await, common::tenant("b").await);
@@ -804,24 +857,25 @@ async fn properties_are_per_tenant(app: Application) {
   <div class="wrap">
     <span class="label">Status</span>
     <h2>Prototype status</h2>
-    <p class="intro">The requirements come from an application with more than 40 tenants. The integration tests run against a real PostgreSQL server.</p>
+    <p class="intro">The requirements come from an application with more than 40 tenants. The same integration tests run on SQLite, PostgreSQL, and MySQL.</p>
     <div class="status">
       <div class="card done">
         <h3>Tested</h3>
         <ul>
+          <li>SQLite, PostgreSQL 17, and MySQL 8.4</li>
           <li>Isolation of tenant data</li>
           <li>Queries without a tenant</li>
           <li>40 concurrent tenant scopes</li>
           <li>Tenant identification from the host</li>
           <li>Queued jobs, cache, URLs, and spawned tasks</li>
-          <li>Tenant creation and tenant migrations</li>
+          <li>Tenant creation, copies, and tenant migrations</li>
           <li>Configuration checks at boot</li>
         </ul>
       </div>
       <div class="card todo">
         <h3>Not done</h3>
         <ul>
-          <li>A PostgreSQL role for each tenant</li>
+          <li>A database user for each tenant</li>
           <li>A storage disk for each tenant</li>
           <li>A limit on open connection pools</li>
           <li>A schedule for each tenant</li>
@@ -834,7 +888,7 @@ async fn properties_are_per_tenant(app: Application) {
 
 <footer>
   <div class="wrap">
-    <span>laravel-tenants 0.1.0 · Laravel Rust 0.1.4 · PostgreSQL</span>
+    <span>laravel-tenants 0.1.0 · Laravel Rust 0.1.4 · PostgreSQL · MySQL · SQLite</span>
     <a href="https://github.com/mateffy/laravel-rust-tenants">GitHub</a>
   </div>
 </footer>

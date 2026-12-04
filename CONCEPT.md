@@ -1,6 +1,6 @@
 # `laravel-tenants`: multi-tenancy for Laravel Rust (concept)
 
-This is a prototype of a reusable crate. It provides database-per-tenant multi-tenancy for Laravel Rust apps and is modelled on stancl/tenancy v3. Requirements come from immocore, which runs 40+ tenants on Postgres with domain identification.
+This is a prototype of a reusable crate. It provides database-per-tenant multi-tenancy for Laravel Rust apps on PostgreSQL, MySQL, MariaDB, or SQLite, and is modelled on stancl/tenancy v3. Requirements come from immocore, which runs 40+ tenants on Postgres with domain identification.
 
 ## 1. The core rule: fail closed, scope instead of swap
 
@@ -48,7 +48,7 @@ This crate replaces swapping with **scoping**:
 | `context` | task-local `TenantContext`; `current()`, `try_current()`, `run()`, `central()`, `spawn()` | `Tenancy`, `TenantRun`, `central()` |
 | `registry` | central queries: find by id or domain, list, create, add domain, delete metadata | Tenant/Domain models |
 | `resolver` | `host → tenant` with a TTL cache of **ids only** (not whole rows with secrets); explicit invalidation | `DomainTenantResolver` + `CachedTenantResolver` |
-| `database` | Postgres manager: name generation, `CREATE/DROP DATABASE`, clone from template, terminate backends, lazy registration of one named connection per tenant | `PostgreSQLDatabaseManager`, `DatabaseTenancyBootstrapper` |
+| `database` | `Adapter` (Postgres, MySQL/MariaDB, SQLite) picked from the scheme of `TENANCY_DATABASE_SERVER`: name generation, create, copy, drop, ending sessions, and lazy registration of one named connection per tenant | `PostgreSQLDatabaseManager`, `MySQLDatabaseManager`, `SQLiteDatabaseManager`, `DatabaseTenancyBootstrapper` |
 | `middleware` | `require_tenant` (404), `optional_tenant`, `central_only` | `InitializeTenancyByDomain`, `PreventAccessFromCentralDomains`, universal routes |
 | `jobs` | `scoped` job middleware | `QueueTenancyBootstrapper` |
 | `cache` | tenant-prefixed cache functions | `CacheTenancyBootstrapper` |
@@ -75,13 +75,13 @@ The provider refuses to boot when:
 
 ## 6. Defence in depth (planned after the prototype)
 
-1. **One Postgres role per tenant** with `CONNECT` only on its own database. Credentials are encrypted in `tenants.data` (APP_KEY), with a CSPRNG password. A bug can then not even *open* another tenant's database.
+1. **One database user per tenant** (Postgres and MySQL) with access only to its own database. Credentials are encrypted in `tenants.data` (APP_KEY), with a CSPRNG password. A bug can then not even *open* another tenant's database.
 2. **Connection assertion.** `init_sql` or a debug listener checks that `current_database()` equals the tenant's database, like v4's `$harden`.
 3. **Leak test kit.** Helpers that run the same request as tenant A and B and assert there's no cross-visibility, so apps can generate these per endpoint.
 
 ## 7. Testing approach
 
-Integration tests run against a real Postgres. Each test provisions throw-away tenants with unique ids and drops them afterwards. Core guarantees each get their own test:
+Integration tests run against a real database. `TENANCY_TEST_DRIVER` selects SQLite (default), Postgres, or MySQL, and the same tests run on each. Each test provisions throw-away tenants with unique ids and drops them afterwards. Core guarantees each get their own test:
 
 - isolation between tenants;
 - fail-closed outside a scope;
@@ -93,9 +93,9 @@ Integration tests run against a real Postgres. Each test provisions throw-away t
 - cache prefixing;
 - URLs.
 
-## 8. Prototype status (2026-12-02)
+## 8. Prototype status (2026-12-04)
 
-**Built and tested** against Postgres 17: 17 tests (2 unit, 15 integration), clippy clean, and no leftover databases after a full run.
+**Built and tested** on SQLite, Postgres 17, and MySQL 8.4: 19 tests (3 unit, 16 integration) pass on each, clippy is clean, and a full run leaves no databases behind.
 
 - `scoping.rs`:
   - provisioning;
@@ -105,7 +105,8 @@ Integration tests run against a real Postgres. Each test provisions throw-away t
   - 40 interleaved concurrent scopes;
   - `spawn` vs `tokio::spawn`;
   - cache;
-  - URLs.
+  - URLs;
+  - copying a tenant.
 - `identification.rs`:
   - host → tenant;
   - case and port handling;
@@ -122,6 +123,9 @@ Integration tests run against a real Postgres. Each test provisions throw-away t
 - **Scope futures are boxed.** Nested scopes (tenant → transaction → central) overflowed the 2 MB test-thread stack in debug builds.
 - **The tenant is never implicit for jobs.** Laravel Rust's hidden context *does* reach jobs, but it's shared by the whole unit of work and can't be forked per scope. Using it would race when one request fans out over several tenants (immocore's `CentralLogin` does this). So jobs carry a typed `tenant` field and use `jobs::scoped`.
 - **Central migrations run with `migrate --database=central`,** because the default connection is intentionally unusable.
+- **Database-agnostic by default.** The registry uses the query builder, and the central tables use the schema builder, so only `database.rs` knows the database. Its `Adapter` is a closed enum, not a trait: three built-in adapters cover Laravel Rust's drivers. A trait can come when an app needs its own adapter.
+- **Adapters differ only in DDL.** Postgres copies with `TEMPLATE`. MySQL copies table by table in one session with foreign key checks off. SQLite uses `VACUUM INTO`. Ending sessions before a drop is `pg_terminate_backend` or `KILL`.
+- **Driver-specific SQL in tests broke MySQL first.** Tests now use the query builder too, so they show what apps must do: no raw `$1` placeholders.
 
 **Upstream asks for Laravel Rust:**
 
@@ -132,7 +136,7 @@ Integration tests run against a real Postgres. Each test provisions throw-away t
 
 **Next, in order:**
 
-1. Per-tenant Postgres roles with encrypted credentials.
+1. A database user for each tenant (Postgres and MySQL), with encrypted credentials.
 2. A `current_database()` assertion.
 3. Tenant storage disks: local plus S3 prefix.
 4. Pool eviction.
@@ -140,7 +144,8 @@ Integration tests run against a real Postgres. Each test provisions throw-away t
 6. `tenants:run` and per-tenant scheduling.
 7. A test kit: per-worker test tenant, transaction per test, and leak assertions.
 8. A cleanup guard for tenants created by tests that panic. Aborted runs during development left databases behind.
-9. Wiring it into the app (`src/app.rs`, switching it to Postgres).
+9. Wiring it into the app (`src/app.rs`). The app uses SQLite, which the crate now supports.
+10. Optional: a Postgres "schema per tenant" adapter for many small tenants.
 
 ## 9. Out of scope (immocore doesn't need it)
 

@@ -11,8 +11,14 @@ readme = "README.md"
 # Published as `laravel-tenants`, imported as `tenancy`.
 name = "tenancy"
 
+[features]
+default = ["postgres"]
+postgres = ["laravel-rust/database-postgres"]
+mysql = ["laravel-rust/database-mysql"]
+sqlite = ["laravel-rust/database-sqlite"]
+
 [dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-postgres"] }
+laravel-rust = { version = "0.1", default-features = false, features = ["database"] }
 # `Migrator` is not re-exported by `laravel-rust` 0.1.4; pin to the same version.
 laravel-database = { package = "laravel-rust-database", version = "=0.1.4", default-features = false }
 serde = { version = "1", features = ["derive"] }
@@ -23,5 +29,5 @@ futures = "0.3"
 tracing = "0.1"
 
 [dev-dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = ["database", "database-postgres"] }
+laravel-rust = { version = "0.1", default-features = false, features = ["database-postgres", "database-mysql", "database-sqlite"] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }

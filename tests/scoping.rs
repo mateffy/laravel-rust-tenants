@@ -9,20 +9,12 @@ use laravel::time::ToSpan;
 use tenancy::{Error, central, current, run, spawn, try_current};
 
 async fn insert_note(body: &str) -> laravel::Result<()> {
-    db::default_connection()?
-        .query("INSERT INTO notes (body) VALUES ($1)")
-        .bind(body)
-        .statement()
-        .await?;
+    db::table("notes").insert(db::values! { body: body }).await?;
     Ok(())
 }
 
 async fn note_count() -> laravel::Result<i64> {
-    let count: Option<i64> = db::default_connection()?
-        .query("SELECT count(*) FROM notes")
-        .scalar()
-        .await?;
-    Ok(count.unwrap_or_default())
+    Ok(db::table("notes").count().await? as i64)
 }
 
 #[laravel::test(app = common::create)]
@@ -65,10 +57,7 @@ async fn queries_without_a_tenant_fail_closed(_app: Application) {
         "the default connection must not resolve outside a tenant scope"
     );
     assert!(matches!(current(), Err(Error::NoTenant)));
-    assert!(matches!(
-        tenancy::cache::get::<String>("x").await,
-        Err(Error::NoTenant)
-    ));
+    assert!(matches!(tenancy::cache::get::<String>("x").await, Err(Error::NoTenant)));
 }
 
 #[laravel::test(app = common::create)]
@@ -175,17 +164,11 @@ async fn cache_entries_are_per_tenant(_app: Application) {
         .unwrap();
 
     assert_eq!(
-        run(&a, tenancy::cache::get::<String>("plan"))
-            .await
-            .unwrap()
-            .unwrap(),
+        run(&a, tenancy::cache::get::<String>("plan")).await.unwrap().unwrap(),
         Some("pro".to_owned())
     );
     assert_eq!(
-        run(&b, tenancy::cache::get::<String>("plan"))
-            .await
-            .unwrap()
-            .unwrap(),
+        run(&b, tenancy::cache::get::<String>("plan")).await.unwrap().unwrap(),
         None
     );
     assert_eq!(laravel::cache::get::<String>("plan").await.unwrap(), None);
@@ -198,11 +181,28 @@ async fn urls_use_the_tenant_domain_outside_requests(_app: Application) {
     setup_central().await;
     let acme = tenant("acme").await;
 
-    let url = run(&acme, tenancy::url::to("/invoices/7"))
-        .await
-        .unwrap()
-        .unwrap();
+    let url = run(&acme, tenancy::url::to("/invoices/7")).await.unwrap().unwrap();
     assert!(url.ends_with(&format!("://{}.test/invoices/7", acme.id)), "{url}");
 
     cleanup([acme]).await;
+}
+
+#[laravel::test(app = common::create)]
+async fn copying_a_tenant_copies_its_data(_app: Application) {
+    setup_central().await;
+    let source = tenant("source").await;
+    run(&source, insert_note("copied")).await.unwrap().unwrap();
+
+    let id = common::unique_id("copy");
+    let domain = tenancy::Domain::parse(&format!("{id}.test")).unwrap();
+    let mut new = tenancy::provision::NewTenant::new(id, "copy").domain(domain);
+    new.copy_of = Some(source.clone());
+    let copy = tenancy::provision::create(new).await.unwrap();
+
+    assert_eq!(run(&copy, note_count()).await.unwrap().unwrap(), 1);
+    run(&copy, insert_note("only in the copy")).await.unwrap().unwrap();
+    assert_eq!(run(&copy, note_count()).await.unwrap().unwrap(), 2);
+    assert_eq!(run(&source, note_count()).await.unwrap().unwrap(), 1);
+
+    cleanup([source, copy]).await;
 }

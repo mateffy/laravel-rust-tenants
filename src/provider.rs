@@ -65,6 +65,9 @@ pub fn misconfigurations(config: &Config) -> Vec<String> {
             database.default
         ));
     }
+    if let Err(error) = crate::database::Adapter::for_url(&tenancy.database_server) {
+        problems.push(error.to_string());
+    }
     if !database.connections.contains_key(central) {
         problems.push(format!("the central connection `{central}` is not configured"));
     }
