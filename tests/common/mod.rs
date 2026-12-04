@@ -104,7 +104,15 @@ pub(crate) fn configure_with_migrations(migrations: Migrations) -> ApplicationBu
         .with_config(|config, _| {
             let database = config.section_mut::<Database>();
             NO_TENANT.clone_into(&mut database.default);
-            database.add_connection("central", ConnectionConfig::new(central_url()));
+            let mut central = ConnectionConfig::new(central_url());
+            if driver() == TestDriver::Sqlite {
+                // Parallel tests share the central file. WAL lets reads run beside a write, and a
+                // long busy timeout lets writes queue instead of failing on a slow CI runner.
+                central = central
+                    .initialize("PRAGMA journal_mode = WAL")
+                    .initialize("PRAGMA busy_timeout = 30000");
+            }
+            database.add_connection("central", central);
             if let Some(url) = maintenance_url() {
                 database.add_connection("maintenance", ConnectionConfig::new(url));
             }
