@@ -472,7 +472,8 @@ tenancy::storage::<span class="f">disk</span>()?
         <div>
           <p>Add the crate to <code>Cargo.toml</code>. Select the feature of your database: <code>postgres</code>, <code>mysql</code>, or <code>sqlite</code>.</p>
           <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>Cargo.toml</b></div>
-<pre>laravel-tenants = { git = <span class="s">"https://github.com/mateffy/laravel-rust-tenants"</span>, features = [<span class="s">"postgres"</span>] }</pre></div>
+<pre>laravel-tenants = { version = <span class="s">"0.1"</span>, features = [<span class="s">"postgres"</span>] }
+laravel-rust = <span class="s">"0.2"</span></pre></div>
         </div>
       </li>
       <li>
@@ -487,9 +488,9 @@ database.<span class="f">add_connection</span>(<span class="s">"central"</span>,
         <div>
           <p>In <code>src/app.rs</code>, register <code>TenancyServiceProvider</code> with the tenant migrations.</p>
           <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/app.rs</b></div>
-<pre>providers.<span class="f">add</span>(TenancyServiceProvider::<span class="f">new</span>(
-    laravel::db::<span class="f">migrations!</span>(<span class="s">"database/tenant_migrations"</span>),
-));</pre></div>
+<pre>laravel::db::<span class="f">migrations!</span>(<span class="k">fn</span> tenant_migrations = <span class="s">"database/tenant_migrations"</span>);
+
+providers.<span class="f">add</span>(TenancyServiceProvider::<span class="f">new</span>(<span class="f">tenant_migrations</span>()));</pre></div>
         </div>
       </li>
       <li>
@@ -599,7 +600,7 @@ DB_WORKFLOW_CONNECTION=central</pre></div>
           </div>
           <p>Enable the feature of your database. The default feature is <code>postgres</code>.</p>
 <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>Cargo.toml</b></div><pre class="hl-sh">[dependencies]
-laravel-tenants = { git = "https://github.com/mateffy/laravel-rust-tenants", default-features = false, features = ["sqlite"] }</pre></div>
+laravel-tenants = { version = "0.1", default-features = false, features = ["sqlite"] }</pre></div>
           <div class="table-wrap small">
             <table>
               <thead><tr><th>Operation</th><th>PostgreSQL</th><th>MySQL, MariaDB</th><th>SQLite</th></tr></thead>
@@ -1117,7 +1118,7 @@ async fn properties_are_per_tenant(app: Application) {
 
 <footer>
   <div class="wrap">
-    <span>laravel-tenants 0.1.0 · Laravel Rust 0.1.4 · PostgreSQL · MySQL · SQLite</span>
+    <span>laravel-tenants 0.1.0 · Laravel Rust 0.2 · PostgreSQL · MySQL · SQLite</span>
     <a href="https://github.com/mateffy/laravel-rust-tenants">GitHub</a>
   </div>
 </footer>

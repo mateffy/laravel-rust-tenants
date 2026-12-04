@@ -10,7 +10,7 @@ use tenancy::provision::{self, NewTenant};
 use tenancy::{Error, Tenant, TenantStatus, run};
 
 fn create_with_broken_migrations() -> Application {
-    common::configure_with_migrations(laravel::db::migrations!("tests/broken_migrations")).create()
+    common::configure_with_migrations(common::broken_migrations()).create()
 }
 
 async fn put(tenant: &Tenant, path: &str, contents: &str) {

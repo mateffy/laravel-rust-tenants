@@ -3,9 +3,16 @@ name = "laravel-tenants"
 version = "0.1.0"
 edition = "2024"
 rust-version = "1.99"
-publish = false
-description = "Database-per-tenant multi-tenancy for Laravel Rust"
+description = "Database-per-tenant multi-tenancy for Laravel Rust: isolated databases for your tenants, one app"
 readme = "README.md"
+license = "MIT"
+repository = "https://github.com/mateffy/laravel-rust-tenants"
+homepage = "https://laravel-tenants.mateffy.org"
+documentation = "https://docs.rs/laravel-tenants"
+keywords = ["laravel", "multi-tenancy", "tenancy", "saas", "database"]
+categories = ["database", "web-programming"]
+# The crate itself: no tests (they need database servers), website, or CI files.
+include = ["/src", "/database", "/build.rs", "/README.md", "/CONCEPT.md", "/LICENSE.md"]
 
 [package.metadata.cargo-machete]
 # Imported as `laravel`, which cargo-machete cannot match to the package name.
@@ -22,13 +29,13 @@ mysql = ["laravel-rust/database-mysql"]
 sqlite = ["laravel-rust/database-sqlite"]
 
 [dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = ["database"] }
-# `Migrator` is not re-exported by `laravel-rust` 0.1.4; pin to the same version.
-laravel-database = { package = "laravel-rust-database", version = "=0.1.4", default-features = false }
+laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
+# `Migrator` is not re-exported by `laravel-rust` 0.2.0; pin to the same version.
+laravel-database = { package = "laravel-rust-database", version = "=0.2.0", default-features = false }
 # `sign_path`, to sign URLs for a tenant's domain, is not re-exported either.
-laravel-http = { package = "laravel-rust-http", version = "=0.1.4", default-features = false }
+laravel-http = { package = "laravel-rust-http", version = "=0.2.0", default-features = false }
 # `Invoke`, to run a command for each tenant in-process, is not re-exported either.
-laravel-console = { package = "laravel-rust-console", version = "=0.1.4", default-features = false }
+laravel-console = { package = "laravel-rust-console", version = "=0.2.0", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 thiserror = "2"
@@ -37,7 +44,7 @@ futures = "0.3"
 tracing = "0.1"
 
 [dev-dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = [
+laravel-rust = { version = "0.2", default-features = false, features = [
     "database-postgres",
     "database-mysql",
     "database-sqlite",

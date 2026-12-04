@@ -12,7 +12,7 @@ use tenancy::provision::{self, NewTenant};
 use tenancy::{Domain, Error, Tenant, TenantId, TenantStatus, run};
 
 fn app_with_broken_migrations() -> Application {
-    common::configure_with_migrations(laravel::db::migrations!("tests/broken_migrations")).create()
+    common::configure_with_migrations(common::broken_migrations()).create()
 }
 
 async fn central_tenant_count() -> i64 {

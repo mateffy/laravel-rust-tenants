@@ -19,8 +19,8 @@
 <p align="center">
   <a href="https://github.com/mateffy/laravel-rust-tenants/actions/workflows/rust.yml"><img src="https://img.shields.io/github/actions/workflow/status/mateffy/laravel-rust-tenants/rust.yml?branch=main&style=for-the-badge&label=build&labelColor=000000" alt="Build status"></a>
   <a href="https://github.com/mateffy/laravel-rust-tenants/actions/workflows/rust.yml"><img src="https://img.shields.io/badge/coverage-100%25-8ff0a4?style=for-the-badge&labelColor=000000" alt="Line coverage: 100%"></a>
-  <a href="Cargo.toml"><img src="https://img.shields.io/badge/version-0.1.0-ff8fc8?style=for-the-badge&labelColor=000000" alt="Version 0.1.0"></a>
-  <a href="https://github.com/laravel/rust-framework"><img src="https://img.shields.io/badge/laravel%20rust-0.1-ff2d20?style=for-the-badge&labelColor=000000&logo=laravel&logoColor=white" alt="For Laravel Rust 0.1"></a>
+  <a href="https://crates.io/crates/laravel-tenants"><img src="https://img.shields.io/crates/v/laravel-tenants?style=for-the-badge&labelColor=000000&color=ff8fc8" alt="Version on crates.io"></a>
+  <a href="https://github.com/laravel/rust-framework"><img src="https://img.shields.io/badge/laravel%20rust-0.2-ff2d20?style=for-the-badge&labelColor=000000&logo=laravel&logoColor=white" alt="For Laravel Rust 0.2"></a>
 </p>
 
 ---
@@ -107,14 +107,14 @@ The scope lives in a Tokio task-local, so it can't leak:
 ```toml
 # Cargo.toml
 [dependencies]
-laravel-tenants = { git = "https://github.com/mateffy/laravel-rust-tenants" }
-laravel-rust = { version = "0.1", features = ["database-postgres", /* … */] }
+laravel-tenants = "0.1"
+laravel-rust = { version = "0.2", features = ["database-postgres", /* … */] }
 ```
 
 The default feature is `postgres`. For a different database, turn off the default features and select the database:
 
 ```toml
-laravel-tenants = { git = "https://github.com/mateffy/laravel-rust-tenants", default-features = false, features = ["sqlite"] }
+laravel-tenants = { version = "0.1", default-features = false, features = ["sqlite"] }
 ```
 
 | Feature | Databases |
@@ -199,15 +199,16 @@ fn database(env: &Env) -> Database {
 // src/app.rs
 use tenancy::TenancyServiceProvider;
 
+// Central migrations: the app's own central tables.
+laravel::db::migrations!(fn migrations = "database/migrations");
+// Tenant migrations: what every tenant database gets.
+laravel::db::migrations!(fn tenant_migrations = "database/tenant_migrations");
+
 pub fn configure() -> ApplicationBuilder {
     Application::configure()
-        // Central migrations: the app's own central tables.
-        .with_migrations(laravel::db::migrations!("database/migrations"))
+        .with_migrations(migrations())
         .with_providers(|providers| {
-            // Tenant migrations: what every tenant database gets.
-            providers.add(TenancyServiceProvider::new(
-                laravel::db::migrations!("database/tenant_migrations"),
-            ));
+            providers.add(TenancyServiceProvider::new(tenant_migrations()));
         })
         // … routing, middleware, auth
 }
@@ -1052,7 +1053,7 @@ This is a prototype. These parts are not done yet:
 
 Framework gaps it works around:
 
-- **`Migrator`, `sign_path`, and `Invoke`**: Laravel Rust doesn't export them, so the crate pins the internal crates `laravel-rust-database`, `laravel-rust-http`, and `laravel-rust-console` to `=0.1.4`. Upgrading Laravel Rust means bumping these pins too.
+- **`Migrator`, `sign_path`, and `Invoke`**: Laravel Rust doesn't export them, so the crate pins the internal crates `laravel-rust-database`, `laravel-rust-http`, and `laravel-rust-console` to `=0.2.0`. Upgrading Laravel Rust means bumping these pins too.
 - **Jobs**: there's no global job middleware hook, so every tenant job must add `jobs::scoped` itself.
 - **URLs**: there's no scoped URL origin, which is why `tenancy::url` exists alongside `laravel::url`.
 

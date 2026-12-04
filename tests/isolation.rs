@@ -18,7 +18,7 @@ fn create() -> Application {
 }
 
 fn create_with_broken_migrations() -> Application {
-    common::configure_with_migrations(laravel::db::migrations!("tests/broken_migrations"))
+    common::configure_with_migrations(common::broken_migrations())
         .with_env("TENANCY_DATABASE_USERS", "true")
         .create()
 }

@@ -116,7 +116,7 @@ Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRI
 
 **Upstream asks for Laravel Rust:**
 
-1. Re-export `Migrator`. The crate depends on the internal `laravel-rust-database` crate, pinned to `=0.1.4`.
+1. Re-export `Migrator`. The crate depends on the internal `laravel-rust-database` crate, pinned to `=0.2.0`.
 2. A scoped URL-origin override.
 3. A global job-middleware hook.
 4. A way to fork the context for a scope.

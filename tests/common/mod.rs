@@ -73,9 +73,12 @@ fn maintenance_url() -> Option<String> {
     }
 }
 
-pub(crate) fn tenant_migrations() -> Migrations {
-    laravel::db::migrations!("tests/tenant_migrations")
-}
+laravel::db::migrations!(pub(crate) fn tenant_migrations = "tests/tenant_migrations");
+
+// A tenant migration set whose second migration fails, so provisioning has to roll back.
+laravel::db::migrations!(pub(crate) fn broken_migrations = "tests/broken_migrations");
+
+laravel::db::migrations!(fn central_migrations = "database/migrations");
 
 pub(crate) fn configure() -> ApplicationBuilder {
     configure_with_migrations(tenant_migrations())
@@ -158,7 +161,7 @@ pub(crate) async fn setup_central() {
             .unwrap();
     }
 
-    let migrations = laravel::db::migrations!("database/migrations");
+    let migrations = central_migrations();
     let migrator = Migrator {
         connection: db::connection("central").unwrap(),
         migrations: &migrations,

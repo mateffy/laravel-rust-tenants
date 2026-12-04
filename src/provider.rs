@@ -16,8 +16,11 @@ use crate::migrate::{TenantMigrations, migrate_many};
 use crate::provision::{self, NewTenant};
 use crate::{Domain, NO_TENANT, TenancyConfig, Tenant, TenantId, TenantStatus};
 
+// The central tables: `tenants`, `tenant_domains`, and `tenant_token_uses`.
+laravel::db::migrations!(fn central_migrations = "database/migrations");
+
 /// Registers tenancy. `tenant_migrations` is the set every tenant database is migrated with,
-/// usually `laravel::db::migrations!("database/tenant_migrations")`.
+/// usually declared with `laravel::db::migrations!(fn tenant_migrations = "database/tenant_migrations")`.
 #[derive(Debug)]
 pub struct TenancyServiceProvider {
     tenant_migrations: Migrations,
@@ -41,7 +44,7 @@ impl ServiceProvider for TenancyServiceProvider {
             let migrations = migrations.clone();
             async move { Ok(migrations) }
         });
-        app.migrations().add(laravel::db::migrations!("database/migrations"));
+        app.migrations().add(central_migrations());
         app.discover(env!("CARGO_CRATE_NAME"));
     }
 
