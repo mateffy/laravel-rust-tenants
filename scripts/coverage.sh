@@ -8,7 +8,8 @@
 set -euo pipefail
 cd "$(dirname "$0")/.."
 
-cargo llvm-cov clean --profraw-only
+# A full clean: instrumented binaries from earlier runs would be merged into the report.
+cargo llvm-cov clean --workspace
 for driver in ${TENANCY_TEST_DRIVERS:-sqlite postgres mysql}; do
   echo "== $driver"
   TENANCY_TEST_DRIVER="$driver" cargo llvm-cov --no-report --all-features

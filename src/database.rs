@@ -63,24 +63,58 @@ pub(crate) fn register(tenant: &Tenant) -> Result<String> {
         return Ok(name);
     }
 
-    let config = config();
-    let database_name = tenant.database_name();
-    let url = match Adapter::current()? {
-        // `mode=rw`: a query must not create a missing tenant file.
-        Adapter::Sqlite => format!("sqlite://{}?mode=rw", sqlite_path(&database_name)?.display()),
-        Adapter::Postgres | Adapter::MySql => server_url(Some(identifier(&database_name)?)),
-    };
-    let mut connection = ConnectionConfig::new(url);
-    connection.max_connections = config.pool_size;
-    db::manager().add_connection(name.clone(), connection);
-
+    db::manager().add_connection(name.clone(), connection_config(tenant)?);
     Ok(name)
+}
+
+/// The connection to `tenant`'s database. Each new physical connection first makes sure that it
+/// is in that database, and fails if it is not. So a wrong server URL, a proxy, or a pooler that
+/// routes to a different database can't serve tenant queries.
+pub fn connection_config(tenant: &Tenant) -> Result<ConnectionConfig> {
+    let adapter = Adapter::current()?;
+    let database_name = tenant.database_name();
+    let database = identifier(&database_name)?;
+    let url = match adapter {
+        // `mode=rw`: a query must not create a missing tenant file.
+        Adapter::Sqlite => format!("sqlite://{}?mode=rw", sqlite_path(database)?.display()),
+        Adapter::Postgres | Adapter::MySql => match tenant.credentials()? {
+            Some((user, password)) => with_credentials(&server_url(Some(database)), user, &password),
+            None => server_url(Some(database)),
+        },
+    };
+    let mut connection = ConnectionConfig::new(url).initialize(AssertSqlSafe(database_guard(adapter, database)));
+    let config = config();
+    connection.max_connections = config.pool_size;
+    connection.idle_timeout = Some(std::time::Duration::from_secs(config.pool_idle_seconds).into());
+    Ok(connection)
+}
+
+/// SQL that fails unless the connection is in `database`. `database` is a safe identifier, so it
+/// can be put in the SQL as a literal.
+fn database_guard(adapter: Adapter, database: &str) -> String {
+    match adapter {
+        Adapter::Postgres => format!(
+            "DO $$ BEGIN IF current_database() <> '{database}' THEN \
+             RAISE EXCEPTION 'tenancy: connected to %, not {database}', current_database(); END IF; END $$"
+        ),
+        // MySQL can't raise an error outside stored programs. A subquery with two rows can't be a
+        // value, so the `ELSE` branch fails.
+        Adapter::MySql => {
+            format!("SELECT CASE WHEN DATABASE() = '{database}' THEN 1 ELSE (SELECT 1 UNION ALL SELECT 2) END")
+        }
+        // SQLite can't raise an error outside triggers. `abs` of the smallest integer overflows.
+        Adapter::Sqlite => format!(
+            "SELECT CASE WHEN (SELECT substr(file, -length('/{database}.sqlite')) FROM pragma_database_list \
+             WHERE name = 'main') = '/{database}.sqlite' THEN 1 ELSE abs(-9223372036854775808) END"
+        ),
+    }
 }
 
 /// Closes and unregisters the tenant's pool, for example before its database is dropped.
 pub fn disconnect(tenant: &Tenant) {
     let name = connection_name(tenant);
     crate::context::forget(&name);
+    crate::pools::forget(&name);
     db::manager().remove_connection(&name);
 }
 
@@ -184,10 +218,16 @@ pub async fn drop(tenant: &Tenant) -> Result<()> {
         Adapter::Postgres => {
             // `FORCE` (Postgres 13+) ends open sessions in the same statement.
             run(format!("DROP DATABASE IF EXISTS \"{database}\" WITH (FORCE)")).await?;
+            if let Some(user) = tenant.database_user() {
+                run(format!("DROP ROLE IF EXISTS \"{}\"", identifier(user)?)).await?;
+            }
         }
         Adapter::MySql => {
             terminate_mysql_sessions(database).await?;
             run(format!("DROP DATABASE IF EXISTS `{database}`")).await?;
+            if let Some(user) = tenant.database_user() {
+                run(format!("DROP USER IF EXISTS '{}'@'%'", identifier(user)?)).await?;
+            }
         }
         Adapter::Sqlite => {
             let path = sqlite_path(database)?;
@@ -202,6 +242,81 @@ pub async fn drop(tenant: &Tenant) -> Result<()> {
             }
         }
     }
+    Ok(())
+}
+
+/// Gives `tenant` its own database user, which can use only the tenant's database, and stores it
+/// in the registry. The tenant's connections then log in as that user. On PostgreSQL the user
+/// also becomes the owner of the database and of everything in it. SQLite has no users, so there
+/// this does nothing.
+///
+/// Provisioning calls this when `TENANCY_DATABASE_USERS` is on. Call it for tenants that were
+/// created before; `tenants:isolate` does that.
+pub async fn isolate(tenant: &mut Tenant) -> Result<()> {
+    let adapter = Adapter::current()?;
+    if adapter == Adapter::Sqlite {
+        return Ok(());
+    }
+    let name = tenant.database_name();
+    let database = identifier(&name)?;
+    // Letters and digits only, so they are safe in SQL literals and in URLs.
+    let user = format!("tenancy_{}", laravel::str::random(20).to_lowercase());
+    let password = laravel::str::random(40);
+
+    match adapter {
+        Adapter::Postgres => {
+            run(format!("CREATE ROLE \"{user}\" LOGIN PASSWORD '{password}'")).await?;
+            run(format!("REVOKE ALL ON DATABASE \"{database}\" FROM PUBLIC")).await?;
+            run(format!("ALTER DATABASE \"{database}\" OWNER TO \"{user}\"")).await?;
+            give_postgres_objects_to(database, &user).await?;
+        }
+        Adapter::MySql | Adapter::Sqlite => {
+            run(format!("CREATE USER '{user}'@'%' IDENTIFIED BY '{password}'")).await?;
+            run(format!("GRANT ALL PRIVILEGES ON `{database}`.* TO '{user}'@'%'")).await?;
+        }
+    }
+    // Close the pool of the old user before the new one is stored.
+    disconnect(tenant);
+    tenant.store_credentials(&user, &password).await
+}
+
+/// Makes `user` the owner of the schemas, tables, views, sequences, and routines in `database`.
+/// The server user or the user of a copied tenant owned them, and only an owner can change a
+/// table in a migration.
+async fn give_postgres_objects_to(database: &str, user: &str) -> Result<()> {
+    let name = format!("tenancy:admin:{database}");
+    let mut connection = ConnectionConfig::new(server_url(Some(database)));
+    connection.max_connections = 1;
+    db::manager().add_connection(name.clone(), connection);
+    let result = db::connection(&name)?
+        .query(AssertSqlSafe(format!(
+            "DO $$ DECLARE r record; BEGIN
+               FOR r IN SELECT nspname FROM pg_namespace
+                 WHERE nspname NOT LIKE 'pg\\_%' AND nspname <> 'information_schema' LOOP
+                 EXECUTE format('ALTER SCHEMA %I OWNER TO %I', r.nspname, '{user}');
+               END LOOP;
+               FOR r IN SELECT c.oid::regclass AS object, c.relkind FROM pg_class c
+                 JOIN pg_namespace n ON n.oid = c.relnamespace
+                 WHERE n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema'
+                   AND c.relkind IN ('r', 'p', 'v', 'm', 'f', 'S')
+                   AND NOT EXISTS (SELECT 1 FROM pg_depend d
+                     WHERE d.objid = c.oid AND c.relkind = 'S' AND d.deptype IN ('a', 'i')) LOOP
+                 EXECUTE format('ALTER %s %s OWNER TO %I',
+                   CASE r.relkind WHEN 'S' THEN 'SEQUENCE' WHEN 'v' THEN 'VIEW'
+                     WHEN 'm' THEN 'MATERIALIZED VIEW' WHEN 'f' THEN 'FOREIGN TABLE' ELSE 'TABLE' END,
+                   r.object, '{user}');
+               END LOOP;
+               FOR r IN SELECT p.oid::regprocedure AS routine FROM pg_proc p
+                 JOIN pg_namespace n ON n.oid = p.pronamespace
+                 WHERE n.nspname NOT LIKE 'pg\\_%' AND n.nspname <> 'information_schema' LOOP
+                 EXECUTE format('ALTER ROUTINE %s OWNER TO %I', r.routine, '{user}');
+               END LOOP;
+             END $$"
+        )))
+        .statement()
+        .await;
+    db::manager().remove_connection(&name);
+    result?;
     Ok(())
 }
 
@@ -318,6 +433,14 @@ fn with_database(server: &str, database: Option<&str>) -> String {
     format!("{base}{path}{query}")
 }
 
+/// `url` with `user` and `password` instead of its own credentials.
+fn with_credentials(url: &str, user: &str, password: &str) -> String {
+    let (scheme, rest) = url.split_once("://").unwrap_or(("", url));
+    let (authority, tail) = rest.split_at(rest.find(['/', '?']).unwrap_or(rest.len()));
+    let host = authority.rsplit_once('@').map_or(authority, |(_, host)| host);
+    format!("{scheme}://{user}:{password}@{host}{tail}")
+}
+
 /// The file of a SQLite tenant database. A relative directory is relative to the application.
 fn sqlite_path(database: &str) -> Result<PathBuf> {
     sqlite_file(&config().database_server, &base_path(), database)
@@ -347,12 +470,14 @@ fn sqlite_directory(server: &str, base: &Path) -> PathBuf {
     }
 }
 
-/// Database names are interpolated into DDL and file names, so they may only contain `[a-z0-9_]`.
+/// Database names are interpolated into DDL, always quoted, and into file names. So they may only
+/// contain `[a-z0-9_-]`, and they may not start with `-`.
 pub(crate) fn identifier(name: &str) -> Result<&str> {
     let valid = (1..=63).contains(&name.len())
+        && !name.starts_with('-')
         && name
             .bytes()
-            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_');
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_' || byte == b'-');
 
     if valid {
         Ok(name)
@@ -397,14 +522,21 @@ mod tests {
 
     #[test]
     fn database_names_are_limited_to_safe_identifiers() {
-        for name in ["t", "tenant_acme", "tenant_0", &"a".repeat(63)] {
+        for name in [
+            "t",
+            "tenant_acme",
+            "tenant_0",
+            "tenant_acme-prod",
+            "a-",
+            &"a".repeat(63),
+        ] {
             assert_eq!(identifier(name).unwrap(), name);
         }
         let long = "a".repeat(64);
         for name in [
             "",
             "Tenant",
-            "tenant-acme",
+            "-tenant",
             "tenant acme",
             "tenant;drop",
             "tenant`x",
@@ -445,6 +577,25 @@ mod tests {
             ("mysql://h?", Some("db"), "mysql://h/db"),
         ] {
             assert_eq!(with_database(server, database), expected, "{server}");
+        }
+    }
+
+    #[test]
+    fn tenant_credentials_replace_the_server_credentials() {
+        for (url, expected) in [
+            (
+                "postgres://admin:secret@db:5432/tenant_a",
+                "postgres://u:p@db:5432/tenant_a",
+            ),
+            (
+                "postgres://admin@db/tenant_a?sslmode=require",
+                "postgres://u:p@db/tenant_a?sslmode=require",
+            ),
+            ("mysql://db:3306/tenant_a", "mysql://u:p@db:3306/tenant_a"),
+            ("mysql://a@b:c@db/tenant_a", "mysql://u:p@db/tenant_a"),
+            ("postgres://db", "postgres://u:p@db"),
+        ] {
+            assert_eq!(with_credentials(url, "u", "p"), expected, "{url}");
         }
     }
 

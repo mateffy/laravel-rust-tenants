@@ -18,16 +18,20 @@ compile_error!("enable at least one database feature: `postgres`, `mysql`, or `s
 
 pub mod cache;
 mod config;
+pub mod console;
 mod context;
 pub mod database;
 mod id;
 pub mod jobs;
 pub mod middleware;
 pub mod migrate;
+pub mod pools;
 mod provider;
 pub mod provision;
 pub mod registry;
 mod resolver;
+pub mod storage;
+pub mod tokens;
 pub mod url;
 
 pub use config::TenancyConfig;
@@ -73,6 +77,13 @@ pub enum Error {
     /// A query failed.
     #[error(transparent)]
     Database(#[from] laravel::db::sqlx::Error),
+    /// A tenant token that is not valid: tampered, expired, used, revoked, for a different purpose
+    /// or tenant, or for a tenant that is not ready.
+    #[error("the tenant token is not valid")]
+    InvalidToken,
+    /// A file path that could leave the tenant's directory.
+    #[error("`{0}` is not a valid path in the tenant's directory")]
+    InvalidPath(String),
     /// A SQLite tenant file could not be created or deleted.
     #[error("tenant database file: {0}")]
     Io(#[from] std::io::Error),

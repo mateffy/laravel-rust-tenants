@@ -185,3 +185,15 @@ async fn failed_jobs_outside_the_database_need_no_connection() {
 
     assert_eq!(boot(builder).await, Ok(()));
 }
+
+#[laravel::test]
+async fn a_tenant_disk_that_is_not_configured_stops_the_app_from_booting() {
+    let error = boot(common::configure().with_env("TENANCY_DISK", "nowhere"))
+        .await
+        .unwrap_err();
+
+    assert!(
+        error.contains("the tenant disk `nowhere` (TENANCY_DISK) is not configured"),
+        "{error}"
+    );
+}

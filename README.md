@@ -26,18 +26,21 @@ Invoice::query().get().await           // Err: no tenant, the default connection
 6. [Jobs](#jobs)
 7. [Cache](#cache)
 8. [URLs](#urls)
-9. [Background tasks](#background-tasks)
-10. [Migrations](#migrations)
-11. [Creating and deleting tenants](#creating-and-deleting-tenants)
-12. [Commands](#commands)
-13. [Testing your app](#testing-your-app)
-14. [Development](#development)
-15. [Rules of thumb](#rules-of-thumb)
-16. [API reference](#api-reference)
-17. [Tested to break](#tested-to-break)
-18. [Limitations](#limitations)
-19. [Why one database per tenant](#why-one-database-per-tenant)
-20. [Inspiration](#inspiration)
+9. [Signed URLs](#signed-urls)
+10. [Tenant tokens: webhooks, OAuth, and login handoff](#tenant-tokens-webhooks-oauth-and-login-handoff)
+11. [Files](#files)
+12. [Background tasks](#background-tasks)
+13. [Migrations](#migrations)
+14. [Creating and deleting tenants](#creating-and-deleting-tenants)
+15. [Commands](#commands)
+16. [Testing your app](#testing-your-app)
+17. [Development](#development)
+18. [Rules of thumb](#rules-of-thumb)
+19. [API reference](#api-reference)
+20. [Tested to break](#tested-to-break)
+21. [Limitations](#limitations)
+22. [Why one database per tenant](#why-one-database-per-tenant)
+23. [Inspiration](#inspiration)
 
 ---
 
@@ -115,7 +118,10 @@ TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432
 TENANCY_DATABASE_PREFIX=tenant_          # acme → tenant_acme
 TENANCY_CENTRAL_DOMAINS=yourapp.com,admin.yourapp.com
 TENANCY_POOL_SIZE=5                      # connections per tenant database
+TENANCY_MAX_POOLS=100                    # open tenant pools; unused ones close first
 TENANCY_RESOLVER_TTL_SECONDS=60          # host → tenant id cache
+TENANCY_DATABASE_USERS=false             # true: a database user for each tenant
+TENANCY_DISK=local                       # the disk for tenant files
 
 # Framework stores that use the database must name the central connection.
 # Otherwise they'd follow the tenant scope, and the app refuses to boot.
@@ -133,8 +139,13 @@ DB_WORKFLOW_CONNECTION=central
 | `TENANCY_DATABASE_SERVER` | — | the server for tenant databases (`postgres://…`, `mysql://…`, `mariadb://…`), or a directory for SQLite files (`sqlite://storage/tenants`) |
 | `TENANCY_DATABASE_PREFIX` | `tenant_` | prefix for generated database names |
 | `TENANCY_POOL_SIZE` | `5` | pool size per tenant database |
+| `TENANCY_MAX_POOLS` | `100` | the most tenant pools that stay open; `0` is no limit. Refer to [Connection pools](#connection-pools) |
+| `TENANCY_POOL_IDLE_SECONDS` | `300` | how long an unused connection of a tenant pool stays open |
+| `TENANCY_DATABASE_USERS` | `false` | a database user for each tenant (PostgreSQL, MySQL). Refer to [A database user for each tenant](#a-database-user-for-each-tenant) |
 | `TENANCY_CENTRAL_DOMAINS` | — | comma-separated hosts that serve the central app |
 | `TENANCY_RESOLVER_TTL_SECONDS` | `60` | how long a resolved host stays cached |
+| `TENANCY_DISK` | `local` | the disk that holds the files of each tenant |
+| `TENANCY_DISK_PREFIX` | `tenants` | the directory on that disk for the tenant directories |
 
 ### 3. Database config
 
@@ -243,6 +254,42 @@ The differences between the adapters:
 
 The database user must have permission to create and drop databases. SQLite needs write access to the directory.
 
+### Database names
+
+A tenant database is named with the prefix and the id: `acme-prod` gets `tenant_acme-prod`. The id stays as it is, so two ids never share a database. A name can contain `a-z`, `0-9`, `_`, and `-`, and has a maximum of 63 characters. The crate always quotes the name in SQL. Outside tools must quote it too, because of the `-`.
+
+The registry stores the name when it creates the tenant. If you change `TENANCY_DATABASE_PREFIX` later, current tenants keep their databases.
+
+### The database check on each connection
+
+Each new connection of a tenant pool first makes sure that it is in the tenant's database. If it is in a different database, the connection fails, and no query runs. This stops a wrong server URL, a proxy, or a connection pooler that routes to a different database. PostgreSQL checks `current_database()`, MySQL checks `DATABASE()`, and SQLite checks the file of the connection.
+
+### A database user for each tenant
+
+With `TENANCY_DATABASE_USERS=true`, provisioning gives each tenant its own database user on PostgreSQL and MySQL. That user can use only the tenant's database. Thus a bug in the application can't reach another tenant's database, because the credentials of one tenant don't open it.
+
+- The user gets a random name and password. The registry keeps the password encrypted with `APP_KEY`.
+- The tenant's connections log in as that user. The server user in `TENANCY_DATABASE_SERVER` still creates and drops databases.
+- On PostgreSQL the user owns the database and everything in it, and only that user may connect. On MySQL the user gets all privileges on the database only.
+- A copy (`copy_of`) gets a user of its own. `delete` drops the user with the database.
+- `tenants:isolate` gives existing tenants a user. Their data stays.
+
+The server user needs permission to create users or roles. On PostgreSQL, use a superuser, or a role with `CREATEROLE` that can act as the roles it creates. On PostgreSQL every user can connect to a database by default. So also revoke that for the central database:
+
+```sql
+REVOKE CONNECT ON DATABASE yourapp FROM PUBLIC;
+```
+
+SQLite has no users. There, only the file permissions of the tenant files apply.
+
+### Connection pools
+
+Each tenant has its own pool of connections. A pool opens on the first query of the tenant. Unused connections close after `TENANCY_POOL_IDLE_SECONDS`.
+
+When more than `TENANCY_MAX_POOLS` pools are open, the least recently used pools close, but only pools that no scope uses. A scope, and each task that `tenancy::spawn` starts in it, holds its pool open. So a running request never loses its pool. When every pool is in use, the limit waits until a scope ends. The next scope of a closed pool opens it again.
+
+The most connections to the server are thus about `TENANCY_MAX_POOLS × TENANCY_POOL_SIZE`, plus the central connections. Set the `max_connections` of the server to match. A task that `laravel::task::spawn` starts holds no lease. Its pool can close, and then its queries fail.
+
 ---
 
 ## Identifying tenants in HTTP
@@ -310,13 +357,13 @@ The middleware also adds `tenant=<id>` to the request's log context.
 
 ### Sessions
 
-The session table is in the central database. Thus one session ID works on the host of each tenant. `require_tenant` and `optional_tenant` bind each session to the tenant that started it:
+The session table is in the central database. Thus one session ID works on the host of each tenant, and on central hosts. Each middleware binds each session to its owner: the tenant of the host, or the central app.
 
-1. On the first request, the middleware stores the tenant ID in the session, under `tenancy::middleware::SESSION_KEY`.
-2. On each request after that, the middleware compares the stored ID with the tenant of the host.
-3. If the two IDs are different, the response is **403**, and the handler does not run.
+1. On the first request, the middleware stores the owner in the session, under `tenancy::middleware::SESSION_KEY`. A central session gets `tenancy::middleware::CENTRAL_SESSION`.
+2. On each request after that, the middleware compares the stored owner with the owner of the host.
+3. If the two are different, the middleware empties the session and gives it a new ID, before the handler runs.
 
-Thus a user of tenant A cannot copy a session cookie to the host of tenant B and sign in there as the user with the same ID. Routes without a session, such as `api` routes, do not do this check.
+Thus a user of tenant A cannot copy a session cookie to the host of tenant B and sign in there as the user with the same ID. No data goes from one tenant to another, or between a tenant and the central app. This also works when the session cookie is shared across subdomains (`SESSION_DOMAIN=.yourapp.com`): a user who goes from one host to another gets a fresh session. Routes without a session, such as `api` routes, do not do this check.
 
 ---
 
@@ -481,6 +528,78 @@ async fn handle(self) -> laravel::Result<()> {
 
 ---
 
+## Signed URLs
+
+`tenancy::url::signed_route` and `temporary_signed_route` sign a URL for the tenant's domain. The signature covers the host, so the URL fails on every other host, also on the hosts of other tenants. Check the signature with Laravel's `ValidateSignature` middleware on the tenant route:
+
+```rust
+// In a job or a mail, as the tenant:
+let link = tenancy::url::temporary_signed_route(invoices::download, 7.days(), 42).await?;
+// https://acme.yourapp.com/invoices/42/download?expires=…&signature=…
+
+// The tenant route:
+route.middleware(require_tenant).group(|route| {
+    route.get("/invoices/{invoice}/download", invoices::download).middleware(ValidateSignature);
+});
+```
+
+---
+
+## Tenant tokens: webhooks, OAuth, and login handoff
+
+Some requests belong to a tenant but arrive on a central URL: a webhook from Stripe, or the OAuth callback after a login, because providers accept only fixed URLs. A tenant token names the tenant in such a URL. It also hands a login from the central domain over to the tenant's domain.
+
+A token is encrypted and authenticated with `APP_KEY`, so nobody can read or change it. It works only for its purpose and its tenant, and only while the tenant is ready.
+
+```rust
+use tenancy::tokens;
+
+let token = tokens::issue(&tenant, "webhook:stripe").to_token()?;          // long-lived
+let state = tokens::issue(&tenant, "oauth")
+    .payload(json!({ "return_to": "/dashboard" }))
+    .expires_in(Duration::from_secs(600))
+    .to_token()?;                                                           // expires
+let login = tokens::issue(&tenant, "login")
+    .payload(json!({ "user": user.id }))
+    .expires_in(Duration::from_secs(60))
+    .once()
+    .to_token()?;                                                           // works one time
+```
+
+**Webhooks.** Give each tenant its own webhook URL with a token in it. The `signed_tenant` middleware runs the route as the tenant of the token. An invalid token gets 404.
+
+```rust
+routing.api(|route| {
+    route.post("/webhooks/stripe/{tenant_token}", webhooks::stripe)
+        .middleware(tenancy::middleware::signed_tenant("webhook:stripe"));
+});
+```
+
+**OAuth.** Send the token as the OAuth `state`. The central callback gets the tenant back with `tokens::redeem(&state, "oauth")`.
+
+**Login handoff.** After the central login, redirect to the tenant's domain with a single-use token. The tenant route redeems it with `tokens::redeem_here(&token, "login")`, which also makes sure that the token belongs to the tenant of the host, and then signs the user in. A token shown on a different host is refused, and it stays usable on its own host.
+
+To stop all tokens of a tenant, for example a webhook URL that leaked, call `tenant.revoke_tokens()`. Tokens of a deleted tenant don't work for a later tenant with the same id.
+
+---
+
+## Files
+
+`tenancy::storage::disk()` gives the active tenant a directory of its own on the disk that `TENANCY_DISK` names: `tenants/acme/` on the `local` or the `s3` disk.
+
+```rust
+let disk = tenancy::storage::disk()?;
+disk.put("invoices/7.pdf", pdf).await?;      // tenants/acme/invoices/7.pdf
+let pdf = disk.get("invoices/7.pdf").await?;
+let all = disk.all_files().await?;           // relative to the tenant's directory
+```
+
+- Each path is relative to the tenant's directory. A path that could leave it, such as `../globex/x` or `/etc/passwd`, gets `Err(InvalidPath)`.
+- Without a tenant, `disk()` returns `Err(NoTenant)`. For code outside the scope, use `storage::disk_of(&tenant.id)`.
+- `provision::delete` deletes the tenant's files. A copy (`copy_of`) gets the files of its source.
+
+---
+
 ## Background tasks
 
 The tenant follows the default database connection. This table shows which spawn keeps the tenant:
@@ -567,10 +686,11 @@ let tenant = provision::create(
 Provisioning is a small state machine:
 
 ```
-insert (pending) ─► CREATE DATABASE ─► migrate ─► add domains ─► ready
-                          │ failure at any step
+insert (pending) ─► CREATE DATABASE ─► database user* ─► copy files* ─► migrate ─► add domains ─► ready
+                          │ failure at any step                     * if enabled, or for copies
                           ▼
-     remove the new domains, DROP DATABASE, status = failed   (call create again to retry)
+     remove the new domains, DROP DATABASE and its user, delete the files, status = failed
+     (call create again to retry)
 ```
 
 - **It never adopts or drops a database that it did not create.** Before it creates the database, it makes sure that no database has that name. If `tenant_acme` exists, provisioning fails, and `tenant_acme` stays as it is.
@@ -598,16 +718,26 @@ Tenant ids are slugs: `[a-z0-9][a-z0-9_-]`, at most 63 characters. `TenantId` an
 | `tenants:list` | id, status, name and domains of every tenant |
 | `tenants:create <id> <name> [--domain …]` | provision a tenant (the first domain is primary) |
 | `tenants:migrate [--tenant …] [--concurrency N]` | run tenant migrations |
+| `tenants:run [--tenant …] <command> [args…]` | run a command once for each ready tenant |
+| `tenants:isolate [--tenant …]` | give existing tenants their own database user |
 
-Your own commands that act on tenants take a `--tenant` argument and call `run`:
+Your own commands that act on tenants take a `--tenant` argument and run their work with `tenancy::console::run_for`:
 
 ```rust
 #[command("contracts:remind")]
 pub async fn remind(#[arg(long)] tenant: String, console: &mut Console) -> laravel::Result<()> {
-    let tenant = Tenant::find_or_fail(&TenantId::new(tenant)?).await?;
-    let sent = tenancy::run(&tenant, reminders::send_due()).await??;
+    let sent = tenancy::console::run_for(&tenant, reminders::send_due()).await??;
     console.success(format!("{sent} reminder(s) sent"));
     Ok(())
+}
+```
+
+`tenants:run contracts:remind` runs that command once for each ready tenant, in the same process, and adds `--tenant <id>`. A failing tenant doesn't stop the others. To run it on a schedule, use `each_tenant` in your schedule:
+
+```rust
+#[schedule::tasks]
+fn schedule(schedule: &mut Schedule) {
+    tenancy::console::each_tenant(schedule, "contracts:remind").daily_at("08:00");
 }
 ```
 
@@ -747,6 +877,8 @@ To fix the format, run `cargo fmt` and `taplo fmt`.
 6. **URLs in jobs and mail:** `tenancy::url`.
 7. **Look up central data by connection name**, not by leaving the tenant. Use `central(…)` only for code that must see "no tenant".
 8. **Run `tenants:migrate` on every deploy.**
+9. **Files:** `tenancy::storage::disk()`, never a disk path that you build yourself.
+10. **Central URLs for a tenant** (webhooks, OAuth): a tenant token, never a tenant id in the URL.
 
 ---
 
@@ -759,20 +891,25 @@ To fix the format, run `cargo fmt` and `taplo fmt`.
 | `current() -> Result<Arc<TenantContext>>` / `try_current()` | `.tenant()`, `.id()`, `.connection()`, `.domain()` |
 | `spawn(F) -> JoinHandle` | keeps the tenant, its request domain, and the app context |
 | `NO_TENANT` | the default connection name |
-| `Tenant` | `find`, `find_or_fail`, `all`, `domains`, `primary_domain`, `add_domain`, `remove_domain`, `database_name`; fields `id`, `name`, `data` (JSON), `status` |
+| `Tenant` | `find`, `find_or_fail`, `all`, `domains`, `primary_domain`, `add_domain`, `remove_domain`, `database_name`, `revoke_tokens`; fields `id`, `name`, `data` (JSON), `status` |
 | `TenantStatus` | `Pending`, `Ready`, `Failed` |
 | `TenantId`, `Domain` | validated newtypes (`TenantId::new`, `Domain::parse`) |
 | `middleware::{require_tenant, optional_tenant, central_only}` | route middleware |
-| `middleware::SESSION_KEY` | the session key that binds a session to its tenant |
+| `middleware::signed_tenant(purpose)` | runs a route as the tenant of the `{tenant_token}` parameter |
+| `middleware::{SESSION_KEY, CENTRAL_SESSION}` | the session key that binds a session to its owner, and the central owner |
 | `jobs::scoped(TenantId)` | job middleware |
 | `cache::{get, put, has, forget, key}` | tenant-prefixed cache |
-| `url::{to, route}` | URLs on the tenant's domain |
+| `url::{to, route, signed_route, temporary_signed_route}` | URLs on the tenant's domain |
+| `tokens::{issue, redeem, redeem_here}` | tenant tokens; `TokenBuilder::{payload, expires_in, once, to_token}` |
+| `storage::{disk, disk_of}` | tenant files; `TenantDisk::{put, get, exists, size, delete, copy, move_to, all_files, delete_all, path, root}` |
+| `console::{run_for, each_tenant}` | tenant commands and schedules |
+| `pools::open()` | the number of open tenant pools |
 | `migrate::{migrate, migrate_many, for_each_tenant}` | migrations and fan-out |
 | `provision::{create, delete, NewTenant}` | lifecycle |
-| `database::{exists, create, create_from, drop, disconnect, connection_name}` | low-level DB management |
+| `database::{exists, create, create_from, drop, disconnect, isolate, connection_name, connection_config}` | low-level DB management |
 | `database::Adapter` | `Postgres`, `MySql`, `Sqlite`; `Adapter::current()`, `Adapter::for_url(url)` |
 | `registry::central()` | the central connection (`AnyConnection`) |
-| `Error` | `NoTenant`, `InvalidTenantId`, `InvalidDomain`, `UnknownTenant`, `NotReady`, `DomainTaken`, `TenantExists`, `DatabaseTaken`, `Misconfigured`, `Database`, `Io`, `Laravel` |
+| `Error` | `NoTenant`, `InvalidTenantId`, `InvalidDomain`, `UnknownTenant`, `NotReady`, `DomainTaken`, `TenantExists`, `DatabaseTaken`, `InvalidToken`, `InvalidPath`, `Misconfigured`, `Database`, `Io`, `Laravel` |
 
 ---
 
@@ -789,7 +926,7 @@ A tenancy bug does not crash. It shows the data of one customer to a different c
 
 These rules apply to each test:
 
-- The tests use real databases, not mocks. 117 tests run on each database: 20 unit tests and 97 integration tests. CI also runs them on MariaDB.
+- The tests use real databases, not mocks. 157 tests run on each database: 23 unit tests and 134 integration tests. CI also runs them on MariaDB.
 - Each line of the crate runs in a minimum of one test. CI fails below 100 % line coverage.
 - Coverage alone is not the goal. Each test asserts the result: which tenant, which database, and which rows. A line that runs without an assertion is not verified.
 - Each test asserts the safe result, not only "no error". A refused request must also leave no rows, no domains, and no databases behind.
@@ -805,7 +942,7 @@ The HTTP tests (`tests/identification.rs`) send requests through the full middle
 | Hosts that are not correct: `user@acme.test`, two hosts in one header, an IPv6 address, port 99999 | A 4xx response |
 | Domains with a port, and IPv4 addresses with and without a port | Exact match only |
 | `X-Forwarded-Host`, `Forwarded`, `X-Original-Host`, or `X-Host` with the host of tenant B | Ignored |
-| The session of tenant A on the host of tenant B | 403, and no write |
+| The session of tenant A on the host of tenant B, or on a central host | A fresh, empty session. Nothing of tenant A carries over. |
 | A tenant that is still provisioning, or that failed | 503 |
 | A tampered registry row with an unsafe database name | 500, before a connection opens |
 | A domain that moves to a different tenant, with a 60-second resolver cache | The next request goes to the new tenant |
@@ -813,7 +950,7 @@ The HTTP tests (`tests/identification.rs`) send requests through the full middle
 | A handler that panics | The next request has no tenant |
 | 60 concurrent requests for 4 tenants on one thread, and 80 on 8 threads | Each response comes from its own tenant |
 | A central request after a tenant request | No tenant in the scope or in the log context |
-| A handler that empties the session (`flush`, `invalidate`), or a session with a tampered binding | The session stays bound to its tenant. A tampered binding gets 403. |
+| A handler that empties the session (`flush`, `invalidate`), or a session with a tampered binding | The session stays bound to its tenant. A tampered binding gets a fresh session. |
 | A domain that moves to a different tenant while concurrent lookups run | The resolver never caches the old answer |
 | A 403, 404, or 503 response | It does not contain the id or database name of a different tenant |
 
@@ -862,26 +999,35 @@ The provisioning tests (`tests/provisioning.rs`, `tests/operations.rs`, and `tes
 | Unicode names and 512 KB of JSON data | Stored and read back exactly |
 | Each setting that lets a query follow the tenant scope | The application does not boot |
 
+### Credentials, files, pools, and tokens
+
+The tests in `tests/isolation.rs`, `tests/storage.rs`, `tests/pools.rs`, and `tests/tokens.rs` attack the parts that keep tenants apart below the scope:
+
+| Attack | Result that the tests assert |
+|---|---|
+| The credentials of tenant A on the database of tenant B, or on the central database | No access |
+| A tenant connection that a proxy routes to a different database | The connection fails before a query runs |
+| Paths such as `../b/secret.txt`, `/etc/passwd`, `a\..\b`, or a NUL byte | `InvalidPath` for each read, write, copy, and delete |
+| A tenant id that starts with another tenant's id (`a` and `a-b`) | Each sees only its own files |
+| Many tenants over `TENANCY_MAX_POOLS`, with transactions and spawned tasks still running | No pool in use closes. The limit waits. No tenants cross. |
+| A signed URL on the host of a different tenant, with a changed parameter, or after it expired | 403 |
+| A webhook token for a different purpose, tampered, revoked, or of a deleted tenant | 404, with no tenant named |
+| A login handoff on the host of a different tenant, a second time, by 10 requests at the same time, or after it expired | Refused. Exactly one of the 10 requests wins. A wrong host does not use the token up. |
+
 ---
 
 ## Limitations
 
-This is a prototype. Not done yet, in planned order (details in [`CONCEPT.md` §8](CONCEPT.md#8-prototype-status-2026-12-02)):
+This is a prototype. These parts are not done yet:
 
-1. **A database user for each tenant** (PostgreSQL and MySQL). All tenants currently share one database user, so isolation rests on the connection scoping. Separate users would make another tenant's database unreachable even after a bug. SQLite has no users, so there only file permissions apply.
-2. A `current_database()` assertion on tenant connections.
-3. Tenant storage disks (local path and S3 prefix).
-4. **Pool eviction.** One pool per tenant is kept open forever: 40 tenants × 5 connections = 200 connections. For now, set `TENANCY_POOL_SIZE` and the `max_connections` of the server to match, or use a connection pooler such as PgBouncer or ProxySQL.
-5. Signed tenant URLs and the central-domain OAuth handoff.
-6. `tenants:run` and per-tenant scheduling. For now, schedule a central task that calls `for_each_tenant`.
-7. A test kit, and cleanup for test tenants when a test panics.
-8. Adopting a database that exists, for example a database from before the migration to this crate. Provisioning refuses this on purpose at this time. It needs an explicit API.
-9. **Old `Tenant` values in `run`.** `run` trusts the `Tenant` value that you give it. Delete `a-b`, then create `a_b`: the two ids give the same database name, so `run` with the old value of `a-b` reaches the database of `a_b`. Load tenants again with `Tenant::find` after a delete. `provision::delete` already reads the registry again.
-10. **Sessions from central hosts.** A session that starts on a central host has no tenant binding. It binds to the first tenant host that it visits. A tenant session also works on central routes. The sign-in of the framework does not carry over, because it checks the password fingerprint, but other session data does.
+1. A test kit, and cleanup for test tenants when a test panics.
+2. Adopting a database that exists, for example a database from before the migration to this crate. Provisioning refuses this on purpose at this time. It needs an explicit API.
+3. **Old `Tenant` values in `run`.** `run` trusts the `Tenant` value that you give it. If you delete a tenant and create a new tenant with the same id, an old value of the first tenant reaches the database of the new one. Load tenants again with `Tenant::find` after a delete. `provision::delete` and tenant tokens already check the registry.
+4. Tenant storage for S3 is tested with the local disk only. The same code runs on every disk, because the tenant directory is a path prefix.
 
 Framework gaps it works around:
 
-- **`Migrator`**: Laravel Rust doesn't export it, so the crate pins the internal `laravel-rust-database = "=0.1.4"`. Upgrading Laravel Rust means bumping that pin too.
+- **`Migrator`, `sign_path`, and `Invoke`**: Laravel Rust doesn't export them, so the crate pins the internal crates `laravel-rust-database`, `laravel-rust-http`, and `laravel-rust-console` to `=0.1.4`. Upgrading Laravel Rust means bumping these pins too.
 - **Jobs**: there's no global job middleware hook, so every tenant job must add `jobs::scoped` itself.
 - **URLs**: there's no scoped URL origin, which is why `tenancy::url` exists alongside `laravel::url`.
 

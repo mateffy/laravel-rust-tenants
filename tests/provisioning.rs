@@ -39,10 +39,7 @@ async fn provisioning_creates_a_migrated_ready_database(_app: Application) {
     assert_eq!(acme.name, "Acme Corp");
     assert_eq!(acme.status, TenantStatus::Ready);
     assert_eq!(acme.data, data);
-    assert_eq!(
-        acme.database_name(),
-        format!("tenancy_test_{}", id.as_str().replace('-', "_"))
-    );
+    assert_eq!(acme.database_name(), format!("tenancy_test_{id}"));
     assert!(tenancy::database::exists(&acme).await.unwrap());
     assert_eq!(run(&acme, note_count()).await.unwrap().unwrap(), 0);
     assert_eq!(acme.domains().await.unwrap(), vec![domain]);
@@ -53,34 +50,48 @@ async fn provisioning_creates_a_migrated_ready_database(_app: Application) {
     cleanup([acme.clone()]).await;
     assert!(!tenancy::database::exists(&acme).await.unwrap());
     assert_eq!(Tenant::find(&id).await.unwrap(), None);
+    // A second delete, such as a retried job, does nothing.
+    provision::delete(acme).await.unwrap();
 }
 
 #[laravel::test(app = common::create)]
-async fn ids_that_map_to_one_database_never_share_it(_app: Application) {
+async fn ids_that_differ_only_in_dash_and_underscore_get_separate_databases(_app: Application) {
     setup_central().await;
     let dashed = bare_tenant("twin").await;
-    run(&dashed, insert_note("owned by the dashed id"))
+    let underscored = TenantId::new(dashed.id.as_str().replace('-', "_")).unwrap();
+    let underscored = provision::create(NewTenant::new(underscored, "twin")).await.unwrap();
+
+    assert_ne!(dashed.database_name(), underscored.database_name());
+    assert!(dashed.database_name().contains('-'), "{}", dashed.database_name());
+    run(&dashed, insert_note("only in the dashed id"))
         .await
         .unwrap()
         .unwrap();
+    assert_eq!(run(&underscored, note_count()).await.unwrap().unwrap(), 0);
+    assert_eq!(run(&dashed, note_count()).await.unwrap().unwrap(), 1);
 
-    // `twin-1-2` and `twin_1_2` would both use the database `tenancy_test_twin_1_2`.
-    let underscored = TenantId::new(dashed.id.as_str().replace('-', "_")).unwrap();
-    let error = provision::create(NewTenant::new(underscored.clone(), "twin"))
+    cleanup([dashed, underscored]).await;
+}
+
+#[laravel::test(app = common::create)]
+async fn a_database_name_that_the_registry_already_holds_is_never_shared(_app: Application) {
+    setup_central().await;
+    // An older entry holds the name that the new id maps to, for example from before a change
+    // of `TENANCY_DATABASE_PREFIX`.
+    let id = unique_id("claimed");
+    let holder = unique_id("holder");
+    common::insert_tenant_row(holder.as_str(), "ready", &format!("tenancy_test_{id}")).await;
+
+    let error = provision::create(NewTenant::new(id.clone(), "claimed"))
         .await
         .unwrap_err();
 
     assert!(
-        matches!(&error, Error::DatabaseTaken(name) if *name == dashed.database_name()),
+        matches!(&error, Error::DatabaseTaken(name) if *name == format!("tenancy_test_{id}")),
         "{error}"
     );
-    assert_eq!(Tenant::find(&underscored).await.unwrap(), None);
-    assert_eq!(
-        run(&dashed, notes()).await.unwrap().unwrap(),
-        vec!["owned by the dashed id".to_owned()]
-    );
-
-    cleanup([dashed]).await;
+    assert_eq!(Tenant::find(&id).await.unwrap(), None);
+    common::delete_tenant_row(holder.as_str()).await;
 }
 
 #[laravel::test(app = common::create)]
@@ -417,12 +428,7 @@ async fn the_registry_lists_finds_and_reports_tenants(_app: Application) {
 async fn tenants_that_are_not_ready_cannot_be_entered(_app: Application) {
     setup_central().await;
     let id = unique_id("pending");
-    common::insert_tenant_row(
-        id.as_str(),
-        "pending",
-        &format!("tenancy_test_{}", id.as_str().replace('-', "_")),
-    )
-    .await;
+    common::insert_tenant_row(id.as_str(), "pending", &format!("tenancy_test_{id}")).await;
     let pending = Tenant::find_or_fail(&id).await.unwrap();
     assert_eq!(pending.status, TenantStatus::Pending);
 
@@ -568,12 +574,7 @@ async fn a_sqlite_file_that_cannot_be_deleted_is_an_error_not_a_silent_leftover(
 /// A `failed` registry row whose database doesn't exist, as a failed provisioning leaves it.
 async fn failed_tenant(label: &str) -> Tenant {
     let id = unique_id(label);
-    common::insert_tenant_row(
-        id.as_str(),
-        "failed",
-        &format!("tenancy_test_{}", id.as_str().replace('-', "_")),
-    )
-    .await;
+    common::insert_tenant_row(id.as_str(), "failed", &format!("tenancy_test_{id}")).await;
     Tenant::find_or_fail(&id).await.unwrap()
 }
 
@@ -643,29 +644,29 @@ async fn deleting_a_stale_failed_value_still_drops_the_retried_database(_app: Ap
 }
 
 #[laravel::test(app = common::create)]
-async fn deleting_a_stale_value_never_drops_a_database_that_another_tenant_now_owns(_app: Application) {
+async fn deleting_a_stale_value_never_drops_a_later_tenant_with_the_same_id(_app: Application) {
     setup_central().await;
-    let dashed = bare_tenant("reuse").await;
-    provision::delete(dashed.clone()).await.unwrap();
-    // `reuse-1-2` and `reuse_1_2` have the same database name; with the first gone, it's free.
-    let underscored = TenantId::new(dashed.id.as_str().replace('-', "_")).unwrap();
-    let owner = provision::create(NewTenant::new(underscored, "owner")).await.unwrap();
-    assert_eq!(owner.database_name(), dashed.database_name());
-    run(&owner, insert_note("owned by the new tenant"))
+    let first = bare_tenant("reuse").await;
+    provision::delete(first.clone()).await.unwrap();
+    let second = provision::create(NewTenant::new(first.id.clone(), "second"))
+        .await
+        .unwrap();
+    assert_eq!(second.database_name(), first.database_name());
+    run(&second, insert_note("owned by the second tenant"))
         .await
         .unwrap()
         .unwrap();
 
     // A second delete with the old value, for example a retried job.
-    provision::delete(dashed).await.unwrap();
+    provision::delete(first).await.unwrap();
 
-    assert!(tenancy::database::exists(&owner).await.unwrap());
+    assert!(tenancy::database::exists(&second).await.unwrap());
     assert_eq!(
-        run(&owner, notes()).await.unwrap().unwrap(),
-        vec!["owned by the new tenant".to_owned()]
+        run(&second, notes()).await.unwrap().unwrap(),
+        vec!["owned by the second tenant".to_owned()]
     );
-    assert_eq!(Tenant::find(&owner.id).await.unwrap().as_ref(), Some(&owner));
-    cleanup([owner]).await;
+    assert_eq!(Tenant::find(&second.id).await.unwrap().as_ref(), Some(&second));
+    cleanup([second]).await;
 }
 
 #[laravel::test(app = common::create)]

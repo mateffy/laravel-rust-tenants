@@ -379,6 +379,20 @@ globex: nothing to migrate</pre></div>
         <p>Routes on your central domain have no tenant. Put the marketing site, the signup, and your admin area there. The admin area can open one tenant with <code>tenancy::run</code>.</p>
       </article>
 
+      <article class="feature f-blue">
+        <h3>Files for each customer</h3>
+        <p>Each tenant gets a directory of its own on your local disk or in S3. A path can't leave that directory. When you delete a tenant, its files go too.</p>
+        <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>upload.rs</b></div>
+<pre><span class="c">// Stored at tenants/acme/logo.png</span>
+tenancy::storage::<span class="f">disk</span>()?
+    .<span class="f">put</span>(<span class="s">"logo.png"</span>, bytes).<span class="k">await</span>?;</pre></div>
+      </article>
+
+      <article class="feature f-pink">
+        <h3>Webhooks and logins for each customer</h3>
+        <p>Give each tenant its own webhook URL, or log users in on your central domain and hand them to their tenant. A signed tenant token names the tenant. It works only for its purpose, and a login handoff works one time.</p>
+      </article>
+
       <article class="feature f-yellow wide">
         <h3>Your database</h3>
         <p>The same code runs on PostgreSQL, MySQL, MariaDB, and SQLite. The URL of the database server selects the adapter. Use SQLite for development and tests, without a server.</p>
@@ -523,6 +537,8 @@ database.<span class="f">add_connection</span>(<span class="s">"central"</span>,
         <a href="#d-jobs">Queued jobs</a>
         <a href="#d-cache">Cache</a>
         <a href="#d-urls">URLs</a>
+        <a href="#d-tokens">Signed URLs and tokens</a>
+        <a href="#d-files">Files</a>
         <a href="#d-spawn">Background tasks</a>
         <a href="#d-migrations">Migrations</a>
         <a href="#d-provision">Create and delete tenants</a>
@@ -545,7 +561,12 @@ database.<span class="f">add_connection</span>(<span class="s">"central"</span>,
                 <tr><td><code>TENANCY_CENTRAL_CONNECTION</code></td><td><code>central</code></td><td>The connection that has the <code>tenants</code> table.</td></tr>
                 <tr><td><code>TENANCY_CENTRAL_DOMAINS</code></td><td>none</td><td>The hosts of the central application, separated by commas.</td></tr>
                 <tr><td><code>TENANCY_POOL_SIZE</code></td><td><code>5</code></td><td>The number of connections for each tenant database.</td></tr>
+                <tr><td><code>TENANCY_MAX_POOLS</code></td><td><code>100</code></td><td>The most tenant pools that stay open. Unused pools close first.</td></tr>
+                <tr><td><code>TENANCY_POOL_IDLE_SECONDS</code></td><td><code>300</code></td><td>The time that an unused connection stays open.</td></tr>
+                <tr><td><code>TENANCY_DATABASE_USERS</code></td><td><code>false</code></td><td>A database user for each tenant, on PostgreSQL and MySQL.</td></tr>
                 <tr><td><code>TENANCY_RESOLVER_TTL_SECONDS</code></td><td><code>60</code></td><td>The time that the crate keeps a host in its cache.</td></tr>
+                <tr><td><code>TENANCY_DISK</code></td><td><code>local</code></td><td>The disk for the files of the tenants.</td></tr>
+                <tr><td><code>TENANCY_DISK_PREFIX</code></td><td><code>tenants</code></td><td>The directory on that disk for the tenant directories.</td></tr>
               </tbody>
             </table>
           </div>
@@ -594,6 +615,10 @@ laravel-tenants = { git = "https://github.com/mateffy/laravel-rust-tenants", def
             <li>A copy of a tenant that has no database fails on all adapters.</li>
             <li>The central database can use a different database from the tenants.</li>
             <li>The database user must have permission to create and delete databases. SQLite needs write access to the directory.</li>
+            <li>A database name is the prefix plus the ID: <code>acme-prod</code> gets <code>tenant_acme-prod</code>. Two IDs never share a database.</li>
+            <li>Each new tenant connection makes sure that it is in the tenant's database. If not, the connection fails before a query runs.</li>
+            <li>With <code>TENANCY_DATABASE_USERS=true</code>, each tenant gets its own database user, which can use only its own database. <code>tenants:isolate</code> moves existing tenants.</li>
+            <li>When more than <code>TENANCY_MAX_POOLS</code> pools are open, unused pools close, least recently used first. A pool that a scope uses never closes.</li>
           </ul>
         </article>
 
@@ -629,7 +654,7 @@ route.middleware(optional_tenant).group(|route| {
             <li>The crate ignores the letter case, one trailing dot, and the ports 80 and 443. It compares all other ports.</li>
             <li>IPv4 addresses work as domains, with or without a port. IPv6 addresses do not.</li>
             <li>The crate reads only the <code>Host</code> header. It ignores <code>X-Forwarded-Host</code> and <code>Forwarded</code>, unless you trust the proxy.</li>
-            <li>The middleware binds each session to its tenant. If a request sends the session of tenant A to the host of tenant B, the response is 403.</li>
+            <li>The middleware binds each session to its tenant, or to the central app. If a request sends the session of tenant A to a different host, the session is emptied and gets a new ID before the handler runs.</li>
             <li>If the tenant is not ready, the response is 503.</li>
             <li>The middleware adds <code>tenant=&lt;id&gt;</code> to the log context of the request.</li>
           </ul>
@@ -766,6 +791,42 @@ let url = tenancy::url::route(contracts::show, [("contract", 7)]).await?;</pre><
           <p>The first domain of a tenant is its primary domain. Only the host of the URL changes. A URL on a different host, such as <code>https://example.com/x</code>, stays as it is.</p>
         </article>
 
+        <article class="doc" id="d-tokens">
+          <h3>Signed URLs and tokens</h3>
+          <p><code>tenancy::url::signed_route</code> signs a URL for the tenant's domain. The URL fails on every other host. Check it with <code>ValidateSignature</code>.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>mail.rs</b></div><pre class="hl-rust">let link = tenancy::url::temporary_signed_route(invoices::download, 7.days(), 42).await?;</pre></div>
+          <p>A tenant token names a tenant in a central URL, such as a webhook or an OAuth callback. It also hands a login from the central domain to the tenant's domain.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>tokens.rs</b></div><pre class="hl-rust">let token = tokens::issue(&amp;tenant, "webhook:stripe").to_token()?;
+let login = tokens::issue(&amp;tenant, "login")
+    .payload(json!({ "user": user.id }))
+    .expires_in(Duration::from_secs(60))
+    .once()
+    .to_token()?;
+
+route.post("/webhooks/stripe/{tenant_token}", webhooks::stripe)
+    .middleware(signed_tenant("webhook:stripe"));    // runs as the tenant
+
+tokens::redeem_here(&amp;token, "login").await?;   // on the tenant host</pre></div>
+          <ul class="facts">
+            <li>A token is encrypted. It works only for its purpose and its tenant, and only while the tenant is ready.</li>
+            <li>A single-use token works one time. A token shown on the wrong host stays usable on its own host.</li>
+            <li><code>tenant.revoke_tokens()</code> stops all tokens of a tenant.</li>
+          </ul>
+        </article>
+
+        <article class="doc" id="d-files">
+          <h3>Files</h3>
+          <p><code>tenancy::storage::disk()</code> gives the active tenant a directory of its own on <code>TENANCY_DISK</code>.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>upload.rs</b></div><pre class="hl-rust">let disk = tenancy::storage::disk()?;
+disk.put("invoices/7.pdf", pdf).await?;   // tenants/acme/invoices/7.pdf
+let pdf = disk.get("invoices/7.pdf").await?;</pre></div>
+          <ul class="facts">
+            <li>A path that could leave the directory, such as <code>../globex/x</code>, gets <code>InvalidPath</code>.</li>
+            <li>Without a tenant, <code>disk()</code> returns <code>NoTenant</code>.</li>
+            <li><code>provision::delete</code> deletes the files. A copy gets the files of its source.</li>
+          </ul>
+        </article>
+
         <article class="doc" id="d-spawn">
           <h3>Background tasks</h3>
           <p>The tenant follows the default database connection. Thus <code>tenancy::current()</code> and the database always agree.</p>
@@ -855,17 +916,21 @@ provision::delete(tenant).await?; // deletes the database and the tenant</pre></
                 <tr><td><code>tenants:list</code></td><td>Shows the ID, status, name, and domains of each tenant.</td></tr>
                 <tr><td><code>tenants:create &lt;id&gt; &lt;name&gt; --domain &lt;host&gt;</code></td><td>Creates a tenant. The first domain is the primary domain.</td></tr>
                 <tr><td><code>tenants:migrate [--tenant &lt;id&gt;] [--concurrency &lt;n&gt;]</code></td><td>Migrates the tenant databases.</td></tr>
+                <tr><td><code>tenants:run &lt;command&gt;</code></td><td>Runs a command one time for each ready tenant, with <code>--tenant &lt;id&gt;</code>.</td></tr>
+                <tr><td><code>tenants:isolate</code></td><td>Gives existing tenants their own database user.</td></tr>
               </tbody>
             </table>
           </div>
-          <p>Your own commands can take a tenant ID and use <code>tenancy::run</code>:</p>
+          <p>Your own commands take <code>--tenant</code> and use <code>tenancy::console::run_for</code>. Then <code>tenants:run</code> and the scheduler can run them for each tenant:</p>
 <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/console/remind.rs</b></div><pre class="hl-rust">#[command("contracts:remind")]
 pub async fn remind(#[arg(long)] tenant: String, console: &amp;mut Console) -&gt; laravel::Result&lt;()&gt; {
-    let tenant = Tenant::find_or_fail(&amp;TenantId::new(tenant)?).await?;
-    let sent = tenancy::run(&amp;tenant, reminders::send_due()).await??;
+    let sent = tenancy::console::run_for(&amp;tenant, reminders::send_due()).await??;
     console.success(format!("{sent} reminder(s) sent"));
     Ok(())
-}</pre></div>
+}
+
+// Every day, for each tenant
+tenancy::console::each_tenant(schedule, "contracts:remind").daily_at("08:00");</pre></div>
         </article>
 
         <article class="doc" id="d-tests">
@@ -901,6 +966,8 @@ async fn properties_are_per_tenant(app: Application) {
                 <tr><td><code>DatabaseTaken</code></td><td>A different tenant has the database name of this ID.</td></tr>
                 <tr><td><code>InvalidTenantId</code></td><td>The ID has characters that are not permitted.</td></tr>
                 <tr><td><code>InvalidDomain</code></td><td>The text is not a correct host name.</td></tr>
+                <tr><td><code>InvalidToken</code></td><td>The tenant token is tampered, expired, used, revoked, or for a different purpose.</td></tr>
+                <tr><td><code>InvalidPath</code></td><td>The file path could leave the tenant's directory.</td></tr>
                 <tr><td><code>Misconfigured</code></td><td>The configuration is not correct. The message gives the problem.</td></tr>
               </tbody>
             </table>
@@ -953,7 +1020,7 @@ async fn properties_are_per_tenant(app: Application) {
       </div>
     </div>
     <div class="facts-row">
-      <span class="sticker yellow">117 tests</span>
+      <span class="sticker yellow">157 tests</span>
       <span class="sticker blue">SQLite · PostgreSQL · MySQL · MariaDB</span>
       <span class="sticker green">100&nbsp;% line coverage</span>
       <span class="sticker pink">Real databases, no mocks</span>
@@ -968,11 +1035,11 @@ async fn properties_are_per_tenant(app: Application) {
           <tr><td>Hosts that resemble a tenant host: <code>xacme.test</code>, <code>www.acme.test</code>, <code>acme.test.evil.test</code>, a different port</td><td>No tenant</td></tr>
           <tr><td>Hosts that are not correct: <code>user@acme.test</code>, two hosts in one header, IPv6, port 99999</td><td>A 4xx response</td></tr>
           <tr><td><code>X-Forwarded-Host</code> or <code>Forwarded</code> with the host of tenant B</td><td>Ignored</td></tr>
-          <tr><td>The session cookie of tenant A on the host of tenant B</td><td>403, and no write</td></tr>
+          <tr><td>The session cookie of tenant A on the host of tenant B</td><td>A fresh, empty session</td></tr>
           <tr><td>A domain that moves to a different tenant, with a 60-second resolver cache</td><td>The next request goes to the new tenant</td></tr>
           <tr><td>A handler that panics</td><td>The next request has no tenant</td></tr>
           <tr><td>80 concurrent requests for 4 tenants on 8 threads</td><td>Each response comes from its own tenant</td></tr>
-          <tr><td>A handler that empties the session, or a tampered session binding</td><td>The session stays bound. Tampering gets 403.</td></tr>
+          <tr><td>A handler that empties the session, or a tampered session binding</td><td>The session stays bound. Tampering gets a fresh session.</td></tr>
         </tbody>
       </table>
     </div>
@@ -1004,6 +1071,9 @@ async fn properties_are_per_tenant(app: Application) {
           <tr><td>A taken domain, a failed migration, or a rejected registry write during <code>create</code></td><td>Full rollback</td></tr>
           <tr><td>Concurrent retries of a failed tenant</td><td>One winner. The others cannot roll it back.</td></tr>
           <tr><td><code>delete</code> with an old tenant value</td><td>A database that a different tenant owns stays</td></tr>
+          <tr><td>The credentials of tenant A on the database of tenant B</td><td>No access</td></tr>
+          <tr><td>A file path such as <code>../b/secret.txt</code></td><td><code>InvalidPath</code></td></tr>
+          <tr><td>A signed URL or a tenant token on a different host, tampered, expired, or used twice</td><td>Refused</td></tr>
           <tr><td><code>delete</code> while a transaction of the tenant is open</td><td>The sessions end. The database is dropped.</td></tr>
         </tbody>
       </table>
@@ -1016,7 +1086,7 @@ async fn properties_are_per_tenant(app: Application) {
   <div class="wrap">
     <span class="label">Status</span>
     <h2>Prototype status</h2>
-    <p class="intro">The requirements come from an application with more than 40 tenants. The same 117 tests run on SQLite, PostgreSQL, and MySQL, with 100&nbsp;% line coverage.</p>
+    <p class="intro">The requirements come from an application with more than 40 tenants. The same 157 tests run on SQLite, PostgreSQL, and MySQL, with 100&nbsp;% line coverage.</p>
     <div class="status">
       <div class="card done">
         <h3>Tested</h3>
@@ -1030,16 +1100,15 @@ async fn properties_are_per_tenant(app: Application) {
           <li>Queued jobs, cache, URLs, and spawned tasks</li>
           <li>Tenant creation, copies, and tenant migrations</li>
           <li>Configuration checks at boot</li>
+          <li>Database users, files, pool limits, signed URLs, and tenant tokens</li>
         </ul>
       </div>
       <div class="card todo">
         <h3>Not done</h3>
         <ul>
-          <li>A database user for each tenant</li>
-          <li>A storage disk for each tenant</li>
-          <li>A limit on open connection pools</li>
-          <li>A schedule for each tenant</li>
-          <li>A test kit for leak tests</li>
+          <li>A test kit for leak tests in your app</li>
+          <li>An API to adopt a database that exists</li>
+          <li>A PostgreSQL adapter with a schema for each tenant</li>
         </ul>
       </div>
     </div>

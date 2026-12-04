@@ -7,7 +7,7 @@ use common::{bare_tenant, cleanup, current_database, insert_note, note_count, se
 use laravel::db;
 use laravel::queue::{IntoMiddleware, Queueable, job};
 use laravel::testing::prelude::*;
-use tenancy::middleware::{SESSION_KEY, central_only, optional_tenant, require_tenant};
+use tenancy::middleware::{CENTRAL_SESSION, SESSION_KEY, central_only, optional_tenant, require_tenant};
 use tenancy::{Domain, Tenant, TenantId, try_current};
 
 async fn whoami() -> laravel::Result<String> {
@@ -91,6 +91,9 @@ fn routes(builder: laravel::foundation::ApplicationBuilder) -> Application {
             routing.api(|route| {
                 route.middleware(require_tenant).group(|route| {
                     route.get("/whoami", api_whoami);
+                });
+                route.middleware(central_only).group(|route| {
+                    route.get("/central", api_whoami);
                 });
             });
         })
@@ -299,12 +302,7 @@ async fn tenants_that_are_not_ready_get_503_and_no_scope(app: Application) {
     setup_central().await;
     for status in ["pending", "failed"] {
         let id = unique_id(status);
-        common::insert_tenant_row(
-            id.as_str(),
-            status,
-            &format!("tenancy_test_{}", id.as_str().replace('-', "_")),
-        )
-        .await;
+        common::insert_tenant_row(id.as_str(), status, &format!("tenancy_test_{id}")).await;
         let tenant = Tenant::find_or_fail(&id).await.unwrap();
         tenant
             .add_domain(&Domain::parse(&host(&tenant)).unwrap())
@@ -388,7 +386,7 @@ async fn a_moved_domain_follows_its_new_tenant_at_once(app: Application) {
 }
 
 #[laravel::test(app = create)]
-async fn a_session_is_bound_to_the_tenant_that_started_it(app: Application) {
+async fn a_session_of_another_owner_is_replaced_by_a_fresh_one(app: Application) {
     setup_central().await;
     let (a, b) = (tenant("a").await, tenant("b").await);
 
@@ -399,40 +397,74 @@ async fn a_session_is_bound_to_the_tenant_that_started_it(app: Application) {
         .assert_see(a.id.as_str())
         .assert_session_has(SESSION_KEY, a.id.as_str());
 
-    let stolen = json!({ SESSION_KEY: a.id.as_str() });
-    // A's session replayed on b's host is refused, on every tenant route.
-    app.get("/session")
-        .header("host", host(&b))
-        .with_session(stolen.clone())
-        .await
-        .assert_forbidden();
-    app.get("/maybe")
-        .header("host", host(&b))
-        .with_session(stolen.clone())
-        .await
-        .assert_forbidden();
-    app.post("/notes")
-        .header("host", host(&b))
-        .with_session(stolen.clone())
-        .await
-        .assert_forbidden();
+    // A's session replayed on b's host, on every kind of tenant route: b gets a fresh session.
+    let stolen = json!({ SESSION_KEY: a.id.as_str(), "user_id": 1, "secret": "of a" });
+    for response in [
+        app.get("/session")
+            .header("host", host(&b))
+            .with_session(stolen.clone())
+            .await,
+        app.get("/maybe")
+            .header("host", host(&b))
+            .with_session(stolen.clone())
+            .await,
+        app.post("/notes")
+            .header("host", host(&b))
+            .with_session(stolen.clone())
+            .await,
+    ] {
+        response
+            .assert_ok()
+            .assert_session_has(SESSION_KEY, b.id.as_str())
+            .assert_session_missing("user_id")
+            .assert_session_missing("secret");
+    }
     assert_eq!(
         tenancy::run(&b, note_count()).await.unwrap().unwrap(),
-        0,
-        "the refused request wrote nothing"
+        1,
+        "the write went to b"
     );
+    assert_eq!(tenancy::run(&a, note_count()).await.unwrap().unwrap(), 0);
 
-    // On its own host it still works, and central routes don't check it.
+    // On its own host, the session stays as it is.
     app.get("/session")
         .header("host", host(&a))
         .with_session(stolen.clone())
         .await
-        .assert_ok();
+        .assert_ok()
+        .assert_session_has("secret", "of a");
+
+    // A tenant session on a central host, and a central session on a tenant host, start fresh too.
     app.get("/central")
         .header("host", "central.test")
         .with_session(stolen)
         .await
-        .assert_ok();
+        .assert_ok()
+        .assert_session_has(SESSION_KEY, CENTRAL_SESSION)
+        .assert_session_missing("secret");
+    let central = json!({ SESSION_KEY: CENTRAL_SESSION, "secret": "of central" });
+    app.get("/session")
+        .header("host", host(&a))
+        .with_session(central.clone())
+        .await
+        .assert_ok()
+        .assert_session_has(SESSION_KEY, a.id.as_str())
+        .assert_session_missing("secret");
+    app.get("/central")
+        .header("host", "central.test")
+        .with_session(central)
+        .await
+        .assert_ok()
+        .assert_session_has("secret", "of central");
+
+    // An unbound session, such as a new one, is bound as it is.
+    app.get("/session")
+        .header("host", host(&b))
+        .with_session(json!({ "theme": "dark" }))
+        .await
+        .assert_ok()
+        .assert_session_has(SESSION_KEY, b.id.as_str())
+        .assert_session_has("theme", "dark");
 
     cleanup([a, b]).await;
 }
@@ -591,12 +623,7 @@ async fn jobs_for_missing_or_unready_tenants_fail(app: Application) {
     .assert_failed();
 
     let id = unique_id("pending");
-    common::insert_tenant_row(
-        id.as_str(),
-        "pending",
-        &format!("tenancy_test_{}", id.as_str().replace('-', "_")),
-    )
-    .await;
+    common::insert_tenant_row(id.as_str(), "pending", &format!("tenancy_test_{id}")).await;
     app.job(RecordNote {
         tenant: id.clone(),
         body: "lost".to_owned(),
@@ -621,6 +648,10 @@ async fn routes_without_a_session_still_get_their_tenant(app: Application) {
         .header("host", "central.test")
         .await
         .assert_not_found();
+    // A central API route has no session either.
+    let response = app.get("/api/central").header("host", "central.test").await;
+    response.assert_ok();
+    assert_eq!(response.text(), "central");
 
     cleanup([a, b]).await;
 }
@@ -642,18 +673,20 @@ async fn a_session_stays_bound_after_the_handler_empties_it(app: Application) {
             .assert_session_has(SESSION_KEY, a.id.as_str());
     }
 
-    // What the emptied session now holds is still refused on b's host.
+    // What the emptied session now holds is still bound to a: b's host empties it.
     app.get("/session")
         .header("host", host(&b))
         .with_session(json!({ SESSION_KEY: a.id.as_str(), "cart": "full" }))
         .await
-        .assert_forbidden();
+        .assert_ok()
+        .assert_session_has(SESSION_KEY, b.id.as_str())
+        .assert_session_missing("cart");
 
     cleanup([a, b]).await;
 }
 
 #[laravel::test(app = create)]
-async fn a_session_binding_that_is_not_a_tenant_id_string_is_refused(app: Application) {
+async fn a_session_binding_that_is_not_the_exact_owner_starts_a_fresh_session(app: Application) {
     setup_central().await;
     let acme = tenant("acme").await;
 
@@ -661,6 +694,7 @@ async fn a_session_binding_that_is_not_a_tenant_id_string_is_refused(app: Applic
         json!(""),
         json!(acme.id.as_str().to_uppercase()),
         json!(format!(" {}", acme.id)),
+        json!(CENTRAL_SESSION),
         json!(1),
         json!(null),
         json!([acme.id.as_str()]),
@@ -668,14 +702,11 @@ async fn a_session_binding_that_is_not_a_tenant_id_string_is_refused(app: Applic
     ] {
         app.get("/session")
             .header("host", host(&acme))
-            .with_session(json!({ SESSION_KEY: binding.clone() }))
+            .with_session(json!({ SESSION_KEY: binding.clone(), "secret": "x" }))
             .await
-            .assert_forbidden();
-        assert_eq!(
-            tenancy::run(&acme, note_count()).await.unwrap().unwrap(),
-            0,
-            "{binding}"
-        );
+            .assert_ok()
+            .assert_session_has(SESSION_KEY, acme.id.as_str())
+            .assert_session_missing("secret");
     }
 
     cleanup([acme]).await;
@@ -686,7 +717,7 @@ async fn refusals_never_name_another_tenant_or_its_database(app: Application) {
     setup_central().await;
     let (a, b) = (tenant("a").await, tenant("b").await);
     let pending = unique_id("pending");
-    let pending_database = format!("tenancy_test_{}", pending.as_str().replace('-', "_"));
+    let pending_database = format!("tenancy_test_{pending}");
     common::insert_tenant_row(pending.as_str(), "pending", &pending_database).await;
     let pending_tenant = Tenant::find_or_fail(&pending).await.unwrap();
     let pending_host = host(&pending_tenant);
@@ -700,7 +731,7 @@ async fn refusals_never_name_another_tenant_or_its_database(app: Application) {
         .header("host", host(&b))
         .with_session(json!({ SESSION_KEY: a.id.as_str() }))
         .await;
-    replayed.assert_forbidden();
+    replayed.assert_ok();
     let lookalike = app.get("/whoami").header("host", format!("www.{}", host(&a))).await;
     lookalike.assert_not_found();
     let not_ready = app.get("/whoami").header("host", &pending_host).await;

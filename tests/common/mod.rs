@@ -11,6 +11,7 @@
 use std::sync::atomic::{AtomicU32, Ordering};
 
 use laravel::config::database::{ConnectionConfig, Database};
+use laravel::config::filesystems::{Filesystems, LocalDisk};
 use laravel::db::{self, Driver, Migrations};
 use laravel::foundation::ApplicationBuilder;
 use laravel::testing::prelude::*;
@@ -107,6 +108,9 @@ pub(crate) fn configure_with_migrations(migrations: Migrations) -> ApplicationBu
             if let Some(url) = maintenance_url() {
                 database.add_connection("maintenance", ConnectionConfig::new(url));
             }
+            // Files go to the Cargo target directory, never into the crate.
+            let filesystems = config.section_mut::<Filesystems>();
+            filesystems.add_disk("local", LocalDisk::new(format!("{}/files", sqlite_directory())));
         })
         .with_providers(|providers| {
             providers.add(TenancyServiceProvider::new(migrations));

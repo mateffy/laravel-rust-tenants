@@ -1,6 +1,8 @@
 //! Absolute URLs on the active tenant's domain: the domain of the current request, or the
 //! tenant's primary domain in jobs and commands, where `laravel::url` would use `APP_URL`.
 
+use std::time::{SystemTime, UNIX_EPOCH};
+
 use crate::{Domain, Error, Result, current};
 
 /// `laravel::url::to(path)` on the tenant's domain.
@@ -14,6 +16,62 @@ where
     H: laravel::routing::RouteHandler<T>,
 {
     rebase(laravel::url::route(handler, parameters)?).await
+}
+
+/// `laravel::url::signed_route(handler, parameters)` on the tenant's domain. The signature covers
+/// the tenant's host, so the URL fails on every other host, also on other tenants' hosts. Check it
+/// with Laravel's `ValidateSignature` middleware on the tenant route.
+pub async fn signed_route<H, T>(handler: H, parameters: impl laravel::url::RouteParams) -> Result<String>
+where
+    H: laravel::routing::RouteHandler<T>,
+{
+    sign(laravel::url::route(handler, parameters)?, None).await
+}
+
+/// [`signed_route`] that stops working at `expiration`, such as `30.minutes()`.
+pub async fn temporary_signed_route<H, T>(
+    handler: H,
+    expiration: impl Into<laravel::time::Moment>,
+    parameters: impl laravel::url::RouteParams,
+) -> Result<String>
+where
+    H: laravel::routing::RouteHandler<T>,
+{
+    let expires = expiration.into().time();
+    sign(laravel::url::route(handler, parameters)?, Some(expires)).await
+}
+
+async fn sign(url: String, expires: Option<SystemTime>) -> Result<String> {
+    let url = rebase(url).await?;
+    let (origin, path) = split_origin(&url);
+    let mut path = if path.is_empty() {
+        "/".to_owned()
+    } else {
+        path.to_owned()
+    };
+    let query = path.split_once('?').map_or("", |(_, query)| query);
+    if query
+        .split('&')
+        .any(|part| matches!(part.split('=').next(), Some("signature" | "expires")))
+    {
+        return Err(Error::Misconfigured(
+            "`signature` and `expires` are reserved in signed URLs: give the parameter another name".to_owned(),
+        ));
+    }
+    if let Some(expires) = expires {
+        let seconds = expires.duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs());
+        let separator = if path.contains('?') { '&' } else { '?' };
+        path = format!("{path}{separator}expires={seconds}");
+    }
+    let app = laravel::config().section::<laravel::config::app::App>().clone();
+    Ok(laravel_http::routing::signed::sign_path(&app, origin, &path)?)
+}
+
+/// `url` split into its origin, such as `https://acme.test`, and the rest.
+fn split_origin(url: &str) -> (&str, &str) {
+    let host = url.find("://").map_or(0, |scheme| scheme + 3);
+    let end = url[host..].find(['/', '?', '#']).map_or(url.len(), |end| host + end);
+    url.split_at(end)
 }
 
 /// Moves a URL on the application's origin to the tenant's domain. A URL on a different host,
@@ -138,6 +196,14 @@ mod tests {
         ] {
             assert_eq!(rebase(url, origin, "acme.test"), url);
         }
+    }
+
+    #[test]
+    fn urls_split_into_origin_and_rest() {
+        assert_eq!(split_origin("https://acme.test/a?b=1"), ("https://acme.test", "/a?b=1"));
+        assert_eq!(split_origin("http://acme.test:8080?x"), ("http://acme.test:8080", "?x"));
+        assert_eq!(split_origin("https://acme.test"), ("https://acme.test", ""));
+        assert_eq!(split_origin("https://acme.test#top"), ("https://acme.test", "#top"));
     }
 
     #[test]

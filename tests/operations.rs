@@ -4,6 +4,7 @@
 mod common;
 
 use common::{bare_tenant, cleanup, current_database, note_count, setup_central, unique_id};
+use laravel::console::clap;
 use laravel::testing::prelude::*;
 use tenancy::migrate::{for_each_tenant, migrate, migrate_many};
 use tenancy::{Domain, Error, Tenant, TenantStatus, try_current};
@@ -11,7 +12,7 @@ use tenancy::{Domain, Error, Tenant, TenantStatus, try_current};
 static SERIAL: tokio::sync::Mutex<()> = tokio::sync::Mutex::const_new(());
 
 fn database_name(id: &tenancy::TenantId) -> String {
-    format!("tenancy_test_{}", id.as_str().replace('-', "_"))
+    format!("tenancy_test_{id}")
 }
 
 /// A `ready` tenant whose database exists but was never migrated.
@@ -258,4 +259,128 @@ async fn migrating_a_tenant_while_it_is_deleted_never_recreates_its_database(_ap
     deleted.unwrap();
     assert!(!tenancy::database::exists(&doomed).await.unwrap());
     assert_eq!(Tenant::find(&doomed.id).await.unwrap(), None);
+}
+
+/// Adds a note for the tenant that `tenants:run` passes.
+#[derive(clap::Parser)]
+#[command(name = "notes:add")]
+struct AddNote {
+    /// The tenant, which `tenants:run` adds.
+    #[arg(long)]
+    tenant: String,
+    /// Write the note in capitals.
+    #[arg(long)]
+    shout: bool,
+    body: String,
+}
+
+#[laravel::console::command]
+impl AddNote {
+    async fn handle(self, console: &mut laravel::console::Console) -> laravel::Result<()> {
+        let body = if self.shout {
+            self.body.to_uppercase()
+        } else {
+            self.body
+        };
+        tenancy::console::run_for(&self.tenant, common::insert_note(&body)).await??;
+        console.line(format!("added to {}", self.tenant));
+        Ok(())
+    }
+}
+
+fn create_with_commands() -> Application {
+    common::configure()
+        .with_commands(|commands, _| {
+            commands.add::<AddNote>();
+        })
+        .with_schedule(|schedule, _| {
+            tenancy::console::each_tenant(schedule, "notes:add nightly").daily();
+        })
+        .create()
+}
+
+#[laravel::test(app = create_with_commands)]
+async fn tenants_run_runs_a_command_once_as_each_ready_tenant(app: Application) {
+    let _serial = SERIAL.lock().await;
+    setup_central().await;
+    let (a, b) = (bare_tenant("run-a").await, bare_tenant("run-b").await);
+    let id = unique_id("run-pending");
+    common::insert_tenant_row(id.as_str(), "pending", &database_name(&id)).await;
+
+    app.command(&format!(
+        "tenants:run --tenant {} --tenant {} --tenant {id} notes:add --shout hello",
+        a.id, b.id
+    ))
+    .await
+    .assert_successful()
+    .assert_output_contains(&format!("{}:", a.id))
+    .assert_output_contains(&format!("added to {}", b.id))
+    .assert_output_missing(&format!("added to {id}"));
+
+    for tenant in [&a, &b] {
+        assert_eq!(
+            tenancy::run(tenant, common::notes()).await.unwrap().unwrap(),
+            vec!["HELLO".to_owned()]
+        );
+    }
+
+    // Without `--tenant`, every ready tenant.
+    app.command("tenants:run notes:add again").await.assert_successful();
+    for tenant in [&a, &b] {
+        assert_eq!(tenancy::run(tenant, note_count()).await.unwrap().unwrap(), 2);
+    }
+
+    common::delete_tenant_row(id.as_str()).await;
+    cleanup([a, b]).await;
+}
+
+#[laravel::test(app = create_with_commands)]
+async fn a_failing_tenant_does_not_stop_tenants_run(app: Application) {
+    let _serial = SERIAL.lock().await;
+    setup_central().await;
+    let (broken, fine) = (bare_tenant("run-broken").await, bare_tenant("run-fine").await);
+    tenancy::database::drop(&broken).await.unwrap();
+
+    app.command(&format!(
+        "tenants:run --tenant {} --tenant {} notes:add x",
+        broken.id, fine.id
+    ))
+    .await
+    .assert_failed()
+    .assert_error_output_contains(&format!("{}: exit code", broken.id));
+    assert_eq!(tenancy::run(&fine, note_count()).await.unwrap().unwrap(), 1);
+
+    cleanup([broken, fine]).await;
+}
+
+#[laravel::test(app = create_with_commands)]
+async fn run_for_refuses_unknown_unready_and_invalid_ids(_app: Application) {
+    let _serial = SERIAL.lock().await;
+    setup_central().await;
+    let id = unique_id("run-pending");
+    common::insert_tenant_row(id.as_str(), "pending", &database_name(&id)).await;
+
+    let unknown = unique_id("ghost");
+    assert!(matches!(
+        tenancy::console::run_for(unknown.as_str(), async {}).await,
+        Err(Error::UnknownTenant(_))
+    ));
+    assert!(matches!(
+        tenancy::console::run_for(id.as_str(), async {}).await,
+        Err(Error::NotReady(..))
+    ));
+    assert!(matches!(
+        tenancy::console::run_for("Not Valid", async {}).await,
+        Err(Error::InvalidTenantId(_))
+    ));
+
+    common::delete_tenant_row(id.as_str()).await;
+}
+
+#[laravel::test(app = create_with_commands)]
+async fn each_tenant_schedules_tenants_run(app: Application) {
+    app.command("schedule:list -v")
+        .await
+        .assert_successful()
+        .assert_output_contains("tenants:run notes:add nightly");
 }

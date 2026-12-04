@@ -20,7 +20,7 @@ struct Cache {
 static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 
 pub(crate) enum Resolution {
-    Tenant(Tenant, Domain),
+    Tenant(Box<Tenant>, Domain),
     Central,
     Unknown,
 }
@@ -43,7 +43,7 @@ pub(crate) async fn resolve(host: &str) -> Result<Resolution> {
         forget(&domain);
         return Ok(Resolution::Unknown);
     };
-    Ok(Resolution::Tenant(tenant, domain))
+    Ok(Resolution::Tenant(Box::new(tenant), domain))
 }
 
 async fn tenant_id(domain: &Domain, ttl: Duration) -> Result<Option<TenantId>> {

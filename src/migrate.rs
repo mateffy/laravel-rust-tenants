@@ -7,7 +7,7 @@ use futures::StreamExt;
 use laravel::db::{self, Migrations};
 use laravel_database::db::migrations::Migrator;
 
-use crate::{Result, Tenant, TenantId, database, run};
+use crate::{Result, Tenant, TenantId, pools, run};
 
 /// The migration set every tenant database gets, registered by `TenancyServiceProvider`.
 #[derive(Clone, Debug)]
@@ -16,7 +16,9 @@ pub struct TenantMigrations(pub Migrations);
 /// Runs the pending tenant migrations on `tenant`'s database and returns how many ran.
 pub async fn migrate(tenant: &Tenant) -> Result<usize> {
     let migrations = laravel::container::resolve::<TenantMigrations>().await?;
-    let connection = db::connection(&database::register(tenant)?)?;
+    // Held until the migrations finish, so the pool can't close under them.
+    let lease = pools::lease(tenant)?;
+    let connection = db::connection(lease.connection())?;
     let migrator = Migrator {
         connection,
         migrations: &migrations.0,

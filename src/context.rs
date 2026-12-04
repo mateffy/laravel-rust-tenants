@@ -4,7 +4,7 @@ use std::sync::{Arc, LazyLock, Mutex};
 
 use laravel::db;
 
-use crate::{Domain, Error, NO_TENANT, Result, Tenant, TenantId, database};
+use crate::{Domain, Error, NO_TENANT, Result, Tenant, TenantId, pools};
 
 tokio::task_local! {
     static CURRENT: Option<Arc<TenantContext>>;
@@ -21,6 +21,8 @@ pub struct TenantContext {
     tenant: Tenant,
     connection: String,
     domain: Option<Domain>,
+    /// Keeps the pool open while the scope, or a task spawned with `tenancy::spawn`, runs.
+    _lease: Option<pools::Lease>,
 }
 
 impl TenantContext {
@@ -97,20 +99,23 @@ where
 
 pub(crate) fn enter(tenant: &Tenant, domain: Option<Domain>) -> Result<Arc<TenantContext>> {
     tenant.ensure_ready()?;
-    let connection = database::register(tenant)?;
-    let context = |domain| {
+    let lease = pools::lease(tenant)?;
+    let connection = lease.connection().to_owned();
+    let context = |domain, lease| {
         Arc::new(TenantContext {
             tenant: tenant.clone(),
             connection: connection.clone(),
             domain,
+            _lease: lease,
         })
     };
+    // Framework spawns find the tenant here. They hold no lease, so their pool can close.
     BY_CONNECTION
         .lock()
         .expect("tenant contexts")
-        .insert(connection.clone(), context(None));
+        .insert(connection.clone(), context(None, None));
 
-    Ok(context(domain))
+    Ok(context(domain, Some(lease)))
 }
 
 pub(crate) fn scope<F: Future>(context: Option<Arc<TenantContext>>, future: F) -> impl Future<Output = F::Output> {

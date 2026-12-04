@@ -1,5 +1,6 @@
 use laravel::config::cache::{Cache, StoreConfig};
 use laravel::config::database::Database;
+use laravel::config::filesystems::Filesystems;
 use laravel::config::queue::{ConnectionConfig as QueueConnection, FailedJobs, Queue};
 use laravel::config::session::{Driver as SessionDriver, Session};
 use laravel::config::workflow::{StoreConfig as WorkflowStore, Workflow};
@@ -8,10 +9,12 @@ use laravel::console::{Console, command};
 use laravel::container::{Container, Registrar};
 use laravel::db::Migrations;
 use laravel::foundation::ServiceProvider;
+use laravel_console::console::{ConsoleInternals, escape_markup};
 
+use crate::database::Adapter;
 use crate::migrate::{TenantMigrations, migrate_many};
 use crate::provision::{self, NewTenant};
-use crate::{Domain, NO_TENANT, TenancyConfig, Tenant, TenantId};
+use crate::{Domain, NO_TENANT, TenancyConfig, Tenant, TenantId, TenantStatus};
 
 /// Registers tenancy. `tenant_migrations` is the set every tenant database is migrated with,
 /// usually `laravel::db::migrations!("database/tenant_migrations")`.
@@ -68,8 +71,15 @@ pub(crate) fn misconfigurations(config: &Config) -> Vec<String> {
             database.default
         ));
     }
-    if let Err(error) = crate::database::Adapter::for_url(&tenancy.database_server) {
+    if let Err(error) = Adapter::for_url(&tenancy.database_server) {
         problems.push(error.to_string());
+    }
+    let filesystems = config.section::<Filesystems>();
+    if !filesystems.disks.contains_key(&tenancy.disk) {
+        problems.push(format!(
+            "the tenant disk `{}` (TENANCY_DISK) is not configured",
+            tenancy.disk
+        ));
     }
     if !database.connections.contains_key(central) {
         problems.push(format!("the central connection `{central}` is not configured"));
@@ -160,6 +170,86 @@ pub(crate) async fn migrate_tenants(
 
     if failed > 0 {
         return Err(laravel::Error::msg(format!("{failed} tenant(s) failed to migrate")));
+    }
+    Ok(())
+}
+
+/// Run a command once for each ready tenant, with `--tenant <id>` added.
+#[command("tenants:run")]
+pub(crate) async fn run_for_tenants(
+    /// Only these tenants.
+    #[arg(long = "tenant")]
+    tenants: Vec<String>,
+    /// The command and its arguments, such as `reports:send --force`.
+    #[arg(required = true, trailing_var_arg = true, allow_hyphen_values = true)]
+    command: Vec<String>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    let invoke = laravel_console::console::Invoke::current();
+    let mut failed = 0;
+    for tenant in selected(tenants).await? {
+        if tenant.status != TenantStatus::Ready {
+            continue;
+        }
+        console.line(format!("{}:", tenant.id));
+        let mut arguments: Vec<std::ffi::OsString> = vec!["--no-interaction".into()];
+        arguments.extend(command.iter().map(Into::into));
+        arguments.extend(["--tenant".into(), tenant.id.to_string().into()]);
+        // Each run gets a console of its own, as the scheduler's do: the running command holds
+        // this one.
+        let mut output = Console::captured();
+        let code = (invoke.0)(arguments, &mut output).await;
+        let (stdout, stderr) = output.into_output();
+        for line in stdout.lines() {
+            console.line(escape_markup(line));
+        }
+        for line in stderr.lines() {
+            console.error(escape_markup(line));
+        }
+        if code != 0 {
+            failed += 1;
+            console.error(format!("{}: exit code {code}", tenant.id));
+        }
+    }
+    if failed > 0 {
+        return Err(laravel::Error::msg(format!("{failed} tenant(s) failed")));
+    }
+    Ok(())
+}
+
+/// The tenants with these ids, or every tenant.
+async fn selected(ids: Vec<String>) -> laravel::Result<Vec<Tenant>> {
+    if ids.is_empty() {
+        return Ok(Tenant::all().await?);
+    }
+    let mut selected = Vec::new();
+    for id in ids {
+        selected.push(Tenant::find_or_fail(&TenantId::new(id)?).await?);
+    }
+    Ok(selected)
+}
+
+/// Give tenants their own database user (PostgreSQL and MySQL).
+#[command("tenants:isolate")]
+pub(crate) async fn isolate_tenants(
+    /// Only these tenants.
+    #[arg(long = "tenant")]
+    tenants: Vec<String>,
+    console: &mut Console,
+) -> laravel::Result<()> {
+    if Adapter::current()? == Adapter::Sqlite {
+        console.line("SQLite has no database users. Nothing to do.");
+        return Ok(());
+    }
+    for mut tenant in selected(tenants).await? {
+        if tenant.status != TenantStatus::Ready {
+            console.line(format!("{}: not ready, skipped", tenant.id));
+        } else if tenant.database_user().is_some() {
+            console.line(format!("{}: already has its own user", tenant.id));
+        } else {
+            crate::database::isolate(&mut tenant).await?;
+            console.line(format!("{}: now uses its own user", tenant.id));
+        }
     }
     Ok(())
 }

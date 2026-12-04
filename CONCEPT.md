@@ -52,11 +52,14 @@ This crate replaces swapping with **scoping**:
 | `middleware` | `require_tenant` (404), `optional_tenant`, `central_only` | `InitializeTenancyByDomain`, `PreventAccessFromCentralDomains`, universal routes |
 | `jobs` | `scoped` job middleware | `QueueTenancyBootstrapper` |
 | `cache` | tenant-prefixed cache functions | `CacheTenancyBootstrapper` |
-| `storage` *(planned)* | tenant path prefix and a scoped disk | `FilesystemTenancyBootstrapper` |
-| `url` | `url::to` / `url::route` on the tenant's current or primary domain; works in jobs and console | `tenant_route`, `current_tenant_url` helpers, v4 `RootUrlBootstrapper` |
+| `storage` | a directory for each tenant on `TENANCY_DISK`, with path checks; deleted and copied with the tenant | `FilesystemTenancyBootstrapper` |
+| `pools` | leases that keep the pool of a running scope open, and closes unused pools over `TENANCY_MAX_POOLS` | — |
+| `tokens` | encrypted tenant tokens for webhooks, OAuth state, and login handoff; single use, expiry, revocation | v4 `TenantAwareUrlGenerator`, impersonation tokens |
+| `console` | `run_for` for `--tenant` commands, `each_tenant` schedules | `tenants:run` |
+| `url` | `url::to` / `url::route` and signed routes on the tenant's current or primary domain; works in jobs and console | `tenant_route`, `current_tenant_url` helpers, v4 `RootUrlBootstrapper` |
 | `migrate` | run the tenant migration set on one, several or all tenants, with per-tenant error isolation and bounded concurrency | `tenants:migrate`, `runForMultiple` |
 | `provision` | `create` → create DB → migrate → ready, with compensation (drop DB) on failure; delete | `JobPipeline[CreateDatabase, MigrateDatabase]` |
-| `provider` | `TenancyServiceProvider`: config section, services, commands (`tenants:list`, `tenants:migrate`, `tenants:create`), **boot checks** | `TenancyServiceProvider` |
+| `provider` | `TenancyServiceProvider`: config section, services, commands (`tenants:list`, `tenants:migrate`, `tenants:create`, `tenants:run`, `tenants:isolate`), **boot checks** | `TenancyServiceProvider` |
 
 ## 4. Boot checks (configuration you can't get wrong)
 
@@ -72,14 +75,15 @@ The provider refuses to boot when:
 - **URL origin in jobs.** `laravel::url` uses the request origin, or `APP_URL` outside a request, and has no scoped override. `tenancy::url` rewrites the origin to the tenant domain. A small upstream PR (a scoped origin override) would make this unnecessary.
 - **Global job middleware.** There's no hook to wrap *every* job, so tenant jobs list `tenancy::jobs::scoped` in `middleware()`. Fallback: a test that walks all job types (later: an upstream global job-middleware hook).
 - **Spawned tasks.** `tokio::spawn` loses the app context and the scope. `laravel::task::spawn` and `spawn_blocking` copy the default connection but not this crate's task-local, so `try_current()` falls back to a map from connection name to tenant context. The tenant thus follows its connection, and the two never disagree. `clippy.toml` `disallowed-methods` bans `tokio::spawn` in app code.
-- **Sessions.** The session table is central, so a session id is valid on every tenant's host. The middleware binds each session to its tenant and answers 403 on a mismatch.
-- **Pool count.** One pool per tenant database. The prototype registers lazily and keeps them. Next step: LRU idle eviction via `remove_connection`, or PgBouncer.
+- **Sessions.** The session table is central, so a session id is valid on every host. The middleware binds each session to its owner (a tenant, or the central app) and gives a fresh session on a mismatch, which also works with a shared cookie domain.
+- **Pool count.** One pool per tenant database, opened lazily. Scopes hold a lease on their pool; unused pools over `TENANCY_MAX_POOLS` close least recently used first.
+- **Nested commands.** There is no public API to call a command from a command. `tenants:run` uses the internal `Invoke` with a captured console, as the scheduler does. `Invoke` starts a new context, which resets the default connection, so the called command enters the tenant itself from `--tenant` (`console::run_for`).
 
-## 6. Defence in depth (planned after the prototype)
+## 6. Defence in depth
 
-1. **One database user per tenant** (Postgres and MySQL) with access only to its own database. Credentials are encrypted in `tenants.data` (APP_KEY), with a CSPRNG password. A bug can then not even *open* another tenant's database.
-2. **Connection assertion.** `init_sql` or a debug listener checks that `current_database()` equals the tenant's database, like v4's `$harden`.
-3. **Leak test kit.** Helpers that run the same request as tenant A and B and assert there's no cross-visibility, so apps can generate these per endpoint.
+1. **One database user per tenant** (Postgres and MySQL, opt-in with `TENANCY_DATABASE_USERS`), with access only to its own database. The password is random and encrypted with `APP_KEY` in the registry. A bug can then not even *open* another tenant's database. *Built.*
+2. **Connection assertion.** Each new tenant connection runs `init_sql` that fails unless the connection is in the tenant's database, like v4's `$harden`. *Built.*
+3. **Leak test kit.** Helpers that run the same request as tenant A and B and assert there's no cross-visibility, so apps can generate these per endpoint. *Planned.*
 
 ## 7. Testing approach
 
@@ -96,7 +100,7 @@ Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRI
 
 ## 8. Prototype status (2026-12-04)
 
-**Built and tested** on SQLite, Postgres 17, MySQL 8.4, and MariaDB 11: 117 tests (20 unit, 97 integration) pass on each, line coverage is 100 % across the three main drivers, clippy is clean, and a full run leaves no tenant databases behind.
+**Built and tested** on SQLite, Postgres 17, MySQL 8.4, and MariaDB 11: 157 tests (23 unit, 134 integration) pass on each, line coverage is 100 % across the three main drivers, clippy is clean, and a full run leaves no tenant databases behind.
 
 **Learned while building:**
 
@@ -116,19 +120,18 @@ Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRI
 2. A scoped URL-origin override.
 3. A global job-middleware hook.
 4. A way to fork the context for a scope.
+5. Re-export `sign_path` (signing for another origin) and a public way to run a command from a command (`Invoke`), both pinned internal crates today.
+6. A way for a nested command to keep the caller's default connection.
 
 **Next, in order:**
 
-1. A database user for each tenant (Postgres and MySQL), with encrypted credentials.
-2. A `current_database()` assertion.
-3. Tenant storage disks: local plus S3 prefix.
-4. Pool eviction.
-5. Signed tenant URLs and the central-domain OAuth handoff (`GlobalOauthAttempt`).
-6. `tenants:run` and per-tenant scheduling.
-7. A test kit: per-worker test tenant, transaction per test, and leak assertions.
-8. A cleanup guard for tenants created by tests that panic. Aborted runs during development left databases behind.
-9. Wiring it into the app (`src/app.rs`). The app uses SQLite, which the crate now supports.
-10. Optional: a Postgres "schema per tenant" adapter for many small tenants.
+Done since the first prototype: a database user for each tenant, the database check on each connection, tenant storage, pool eviction, signed tenant URLs, tenant tokens (webhooks, OAuth state, login handoff), `tenants:run` with per-tenant schedules, sessions bound to the central app too, and database names that keep `-`.
+
+1. A test kit: per-worker test tenant, transaction per test, and leak assertions.
+2. A cleanup guard for tenants created by tests that panic. Aborted runs during development left databases behind.
+3. Wiring it into the app (`src/app.rs`). The app uses SQLite, which the crate now supports.
+4. An explicit API to adopt a database that exists.
+5. Optional: a Postgres "schema per tenant" adapter for many small tenants.
 
 ## 9. Out of scope
 

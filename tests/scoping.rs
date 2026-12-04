@@ -621,3 +621,27 @@ async fn a_pool_of_one_connection_queues_work_but_never_crosses_tenants(_app: Ap
     }
     cleanup([a, b]).await;
 }
+
+#[laravel::test(app = common::create)]
+async fn a_tenant_connection_refuses_to_serve_a_different_database(_app: Application) {
+    setup_central().await;
+    let (a, b) = (tenant("a").await, tenant("b").await);
+
+    // The guard of a's connection, on a connection that points at b's database: as if a server
+    // URL, a proxy, or a pooler routed a's queries to b.
+    let mut misrouted = tenancy::database::connection_config(&b).unwrap();
+    misrouted.init_sql = tenancy::database::connection_config(&a).unwrap().init_sql;
+    misrouted.acquire_timeout = Duration::from_secs(1).into();
+    let name = format!("misrouted:{}", a.id);
+    db::manager().add_connection(name.clone(), misrouted);
+
+    let result = db::table("notes").connection(name.as_str()).count().await;
+    assert!(result.is_err(), "a connection to the wrong database must not open");
+
+    // The real connections still open and pass their guard.
+    assert_eq!(run(&a, whoami()).await.unwrap(), me(&a));
+    assert_eq!(run(&b, whoami()).await.unwrap(), me(&b));
+
+    db::manager().remove_connection(&name);
+    cleanup([a, b]).await;
+}

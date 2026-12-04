@@ -169,3 +169,26 @@ fn concurrent_requests_on_many_threads_never_cross() {
             setup.scope(async || cleanup(tenants).await).await;
         });
 }
+
+#[test]
+fn a_scope_that_ends_outside_the_application_releases_its_pool() {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .unwrap();
+    let app = common::create();
+    let (tenant, context) = runtime.block_on(app.scope(async || {
+        setup_central().await;
+        let tenant = bare_tenant("outside").await;
+        let context = run(&tenant, async { tenancy::current().unwrap() }).await.unwrap();
+        (tenant, context)
+    }));
+
+    // The last reference to the scope, and with it the pool lease, drops outside the application.
+    drop(context);
+
+    runtime.block_on(app.scope(async || {
+        assert_eq!(run(&tenant, notes()).await.unwrap().unwrap(), Vec::<String>::new());
+        cleanup([tenant]).await;
+    }));
+}

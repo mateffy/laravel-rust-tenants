@@ -59,6 +59,13 @@ pub struct Tenant {
     /// Stored when the tenant is created, so a later `TENANCY_DATABASE_PREFIX` change doesn't move
     /// it, and the unique index stops two tenants from sharing one database.
     database_name: String,
+    /// Tells a tenant apart from a later tenant with the same id.
+    created_at: Timestamp,
+    /// The tenant's own database user and its encrypted password, if it has one.
+    database_user: Option<String>,
+    database_password: Option<String>,
+    /// Tenant tokens issued before this moment (unix seconds) no longer work.
+    tokens_valid_after: Option<i64>,
 }
 
 #[derive(db::FromRow)]
@@ -68,9 +75,23 @@ struct TenantRow {
     data: Value,
     status: String,
     database_name: String,
+    created_at: Timestamp,
+    database_user: Option<String>,
+    database_password: Option<String>,
+    tokens_valid_after: Option<i64>,
 }
 
-const COLUMNS: [&str; 5] = ["id", "name", "data", "status", "database_name"];
+const COLUMNS: [&str; 9] = [
+    "id",
+    "name",
+    "data",
+    "status",
+    "database_name",
+    "created_at",
+    "database_user",
+    "database_password",
+    "tokens_valid_after",
+];
 
 /// The central connection, by name. Central code uses this instead of the default connection.
 pub fn central() -> Result<AnyConnection> {
@@ -81,9 +102,10 @@ pub(crate) fn config() -> TenancyConfig {
     laravel::config().section::<TenancyConfig>().clone()
 }
 
-/// The database name a new tenant gets: the prefix and the id, with `-` changed to `_`.
+/// The database name a new tenant gets: the prefix and the id. The id is kept as it is, so two
+/// ids never share a name.
 fn database_name_for(id: &TenantId) -> String {
-    format!("{}{id}", config().database_prefix).replace('-', "_")
+    format!("{}{id}", config().database_prefix)
 }
 
 /// Whether `domain` is one of `TENANCY_CENTRAL_DOMAINS`.
@@ -194,6 +216,57 @@ impl Tenant {
         Ok(())
     }
 
+    /// The tenant's own database user and its password, if it has one.
+    pub(crate) fn credentials(&self) -> Result<Option<(&str, String)>> {
+        match (&self.database_user, &self.database_password) {
+            (Some(user), Some(password)) => Ok(Some((user, laravel::crypt::decrypt_string(password)?))),
+            _ => Ok(None),
+        }
+    }
+
+    /// The name of the tenant's own database user, if it has one.
+    pub(crate) fn database_user(&self) -> Option<&str> {
+        self.database_user.as_deref()
+    }
+
+    /// Stores the tenant's own database user. The password is encrypted with `APP_KEY`.
+    pub(crate) async fn store_credentials(&mut self, user: &str, password: &str) -> Result<()> {
+        let encrypted = laravel::crypt::encrypt_string(password)?;
+        tenants()
+            .filter(col("id").eq(self.id.as_str()))
+            .update(values! {
+                database_user: user,
+                database_password: encrypted.as_str(),
+                updated_at: Timestamp::now(),
+            })
+            .await?;
+        self.database_user = Some(user.to_owned());
+        self.database_password = Some(encrypted);
+        Ok(())
+    }
+
+    /// Makes every tenant token issued until now stop working, such as webhook URLs that leaked.
+    pub async fn revoke_tokens(&mut self) -> Result<()> {
+        let now = laravel::now().timestamp().as_second();
+        tenants()
+            .filter(col("id").eq(self.id.as_str()))
+            .update(values! { tokens_valid_after: now, updated_at: Timestamp::now() })
+            .await?;
+        self.tokens_valid_after = Some(now);
+        Ok(())
+    }
+
+    /// Whether a tenant token issued at `issued` (unix seconds) belongs to this tenant entry and
+    /// was not revoked. A token from the second of a revocation is revoked too.
+    pub(crate) fn accepts_tokens_issued_at(&self, issued: i64) -> bool {
+        issued >= self.created_at.as_second() && self.tokens_valid_after.is_none_or(|revoked| issued > revoked)
+    }
+
+    /// Whether `other` is the same registry entry, not a later tenant with the same id.
+    pub(crate) fn is_same_entry(&self, other: &Self) -> bool {
+        self.id == other.id && self.created_at == other.created_at
+    }
+
     /// The name of the tenant's database.
     pub fn database_name(&self) -> String {
         self.database_name.clone()
@@ -246,6 +319,9 @@ impl Tenant {
                 name: name,
                 data: data.clone(),
                 status: TenantStatus::Pending.as_str(),
+                // The rollback of the failed attempt dropped its database user.
+                database_user: None::<&str>,
+                database_password: None::<&str>,
                 updated_at: Timestamp::now(),
             })
             .await?;
@@ -283,6 +359,10 @@ impl Tenant {
             data: row.data,
             status: TenantStatus::parse(&row.status),
             database_name: row.database_name,
+            created_at: row.created_at,
+            database_user: row.database_user,
+            database_password: row.database_password,
+            tokens_valid_after: row.tokens_valid_after,
         })
     }
 }

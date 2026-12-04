@@ -9,7 +9,7 @@
 use serde_json::Value;
 
 use crate::registry::TenantStatus;
-use crate::{Domain, Error, Result, Tenant, TenantId, database, migrate};
+use crate::{Domain, Error, Result, Tenant, TenantId, database, migrate, storage};
 
 /// The input of [`create`].
 #[derive(Debug)]
@@ -57,7 +57,7 @@ pub async fn create(new: NewTenant) -> Result<Tenant> {
         None => Tenant::insert(&new.id, &new.name, &new.data).await?,
     };
 
-    if let Err(error) = provision(&tenant, &new).await {
+    if let Err(error) = provision(&mut tenant, &new).await {
         tracing::error!(tenant = %tenant.id, %error, "provisioning failed");
         tenant.set_status(TenantStatus::Failed).await?;
         return Err(error);
@@ -67,7 +67,7 @@ pub async fn create(new: NewTenant) -> Result<Tenant> {
     Ok(tenant)
 }
 
-async fn provision(tenant: &Tenant, new: &NewTenant) -> Result<()> {
+async fn provision(tenant: &mut Tenant, new: &NewTenant) -> Result<()> {
     if database::exists(tenant).await? {
         return Err(Error::Misconfigured(format!(
             "database `{}` already exists; refusing to adopt it",
@@ -79,6 +79,14 @@ async fn provision(tenant: &Tenant, new: &NewTenant) -> Result<()> {
         match &new.copy_of {
             Some(source) => database::create_from(tenant, source).await?,
             None => database::create(tenant).await?,
+        }
+        if crate::registry::config().database_users {
+            database::isolate(tenant).await?;
+        }
+        if let Some(source) = &new.copy_of {
+            storage::disk_of(&source.id)?
+                .copy_all_to(&storage::disk_of(&tenant.id)?)
+                .await?;
         }
         migrate::migrate(tenant).await?;
         // Still `pending`, so a request on these domains gets 503 until the tenant is ready.
@@ -95,8 +103,10 @@ async fn provision(tenant: &Tenant, new: &NewTenant) -> Result<()> {
             tenant.remove_domain(domain).await?;
         }
         // The check above proved the database didn't exist, and database names are unique in the
-        // registry, so whatever this call left under the name is its own.
+        // registry, so whatever this call left under the name is its own. The same holds for the
+        // tenant's directory: only a tenant with this id writes there.
         database::drop(tenant).await?;
+        storage::disk_of(&tenant.id)?.delete_all().await?;
     }
     result
 }
@@ -109,11 +119,17 @@ async fn provision(tenant: &Tenant, new: &NewTenant) -> Result<()> {
 /// value a database since, and a deleted tenant's database name may belong to another tenant now
 /// (`a-b` and `a_b` share one). A tenant that is no longer in the registry is not touched.
 pub async fn delete(tenant: Tenant) -> Result<()> {
-    let Some(tenant) = Tenant::find(&tenant.id).await? else {
+    let Some(current) = Tenant::find(&tenant.id).await? else {
         return Ok(());
     };
+    // A later tenant with the same id is a different tenant.
+    if !current.is_same_entry(&tenant) {
+        return Ok(());
+    }
+    let tenant = current;
     if tenant.status != TenantStatus::Failed {
         database::drop(&tenant).await?;
+        storage::disk_of(&tenant.id)?.delete_all().await?;
     }
     tenant.delete_record().await
 }
