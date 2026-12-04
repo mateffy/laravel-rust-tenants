@@ -1,0 +1,4 @@
+# `typos`: spelling in code, comments, and docs.
+
+[files]
+extend-exclude = ["docs/*.png"]

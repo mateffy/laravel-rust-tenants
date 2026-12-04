@@ -129,6 +129,31 @@
   td:nth-child(2) { width: 39%; border-right: var(--line); border-left: var(--line); }
   td:nth-child(3) { background: #fffbe0; }
   h3.sub { margin: 48px 0 16px; font-size: 24px; }
+  .viz { border: var(--line); box-shadow: var(--shadow); background: var(--white); margin: 0 0 24px; }
+  .viz svg { display: block; width: 100%; height: auto; background-image: radial-gradient(#00000022 1px, transparent 1px); background-size: 18px 18px; }
+  .viz-label { font: 700 16px "Space Mono", monospace; text-transform: uppercase; }
+  .viz-guide { fill: none; stroke: var(--ink); stroke-width: 3; stroke-dasharray: 8 8; }
+  .viz-gate-title { font: 700 30px "Space Grotesk", sans-serif; }
+  .viz-gate-check { font: 700 18px "Space Mono", monospace; }
+  .viz-db-name { font: 700 16px "Space Mono", monospace; }
+  #viz-gate { transition: fill .15s; }
+  #viz-gate.hit { fill: var(--red); }
+  .viz-db { transition: transform .2s; transform-box: fill-box; transform-origin: center; }
+  .viz-db.hit { transform: scale(1.06); }
+  .packet text { font: 700 19px "Space Mono", monospace; }
+  .packet .stamp { font: 700 22px "Space Grotesk", sans-serif; }
+  .viz-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); border-top: var(--line); }
+  .viz-stats div { padding: 14px 18px; display: flex; align-items: baseline; gap: 10px; flex-wrap: wrap; }
+  .viz-stats div + div { border-left: var(--line); }
+  .viz-stats b { font: 700 34px "Space Grotesk", sans-serif; font-variant-numeric: tabular-nums; }
+  .viz-stats span { font: 700 13px "Space Mono", monospace; text-transform: uppercase; }
+  .viz-stats .zero { background: var(--green); }
+  .facts-row { display: flex; flex-wrap: wrap; gap: 12px; margin-bottom: 8px; }
+  @media (max-width: 640px) {
+    .viz-stats div { padding: 10px; flex-direction: column; gap: 2px; }
+    .viz-stats b { font-size: 26px; }
+    .viz-stats span { font-size: 10px; }
+  }
   .attacks table { min-width: 0; }
   .attacks td:first-child { font-weight: 400; width: 64%; }
   .attacks td:nth-child(2) { font-weight: 700; border-right: 0; background: #effbea; }
@@ -891,28 +916,47 @@ async fn properties_are_per_tenant(app: Application) {
   <div class="wrap">
     <span class="label">Tests</span>
     <h2>Tested to break</h2>
-    <p class="intro">A tenancy bug does not crash. It shows the data of one customer to a different customer, and nobody sees an error. Thus each guarantee of this crate has a test that tries to break it.</p>
-    <div class="grid-4">
-      <div class="card rule">
-        <div class="num">01</div>
-        <h3>Write the guarantee</h3>
-        <p>For example: a request for tenant A never reads the database of tenant B.</p>
+    <p class="intro">Each guarantee of this crate has a test that attacks it. The tests do what a bug, an attacker, or bad luck can do. Then they assert the tenant, the database, and the rows. They run on real databases, not mocks.</p>
+    <div class="viz">
+      <svg viewBox="0 0 1000 440" role="img" aria-labelledby="viz-title viz-desc">
+        <title id="viz-title">Requests and attacks</title>
+        <desc id="viz-desc">Requests go through the tenancy checks to the database of their own tenant. Attacks stop at the checks.</desc>
+        <defs>
+          <g id="db">
+            <path d="M0 18 v74 a70 18 0 0 0 140 0 v-74" stroke="#000" stroke-width="4"/>
+            <ellipse cx="70" cy="18" rx="70" ry="18" stroke="#000" stroke-width="4"/>
+          </g>
+        </defs>
+        <text class="viz-label" x="20" y="34">Incoming</text>
+        <path class="viz-guide" d="M580 220 C 680 220 700 95 805 95"/>
+        <path class="viz-guide" d="M580 220 L 805 220"/>
+        <path class="viz-guide" d="M580 220 C 680 220 700 345 805 345"/>
+        <rect x="441" y="91" width="150" height="250" fill="#000"/>
+        <rect id="viz-gate" x="430" y="80" width="150" height="250" fill="#ffde59" stroke="#000" stroke-width="4"/>
+        <text class="viz-gate-title" x="505" y="126" text-anchor="middle">tenancy</text>
+        <text class="viz-gate-check" x="452" y="176">✓ host</text>
+        <text class="viz-gate-check" x="452" y="212">✓ session</text>
+        <text class="viz-gate-check" x="452" y="248">✓ scope</text>
+        <text class="viz-gate-check" x="452" y="284">✓ registry</text>
+        <g transform="translate(820 40)"><g class="viz-db" data-db="acme"><use href="#db" fill="#ffde59"/></g></g>
+        <g transform="translate(820 165)"><g class="viz-db" data-db="globex"><use href="#db" fill="#7fd1ff"/></g></g>
+        <g transform="translate(820 290)"><g class="viz-db" data-db="central"><use href="#db" fill="#fff"/></g></g>
+        <text class="viz-db-name" x="890" y="98" text-anchor="middle">tenant_acme</text>
+        <text class="viz-db-name" x="890" y="223" text-anchor="middle">tenant_globex</text>
+        <text class="viz-db-name" x="890" y="348" text-anchor="middle">central</text>
+        <g id="viz-packets"></g>
+      </svg>
+      <div class="viz-stats" aria-live="off">
+        <div><b id="viz-routed">0</b><span>reached their own tenant</span></div>
+        <div><b id="viz-blocked">0</b><span>attacks stopped</span></div>
+        <div class="zero"><b>0</b><span>leaks</span></div>
       </div>
-      <div class="card rule">
-        <div class="num">02</div>
-        <h3>Attack it</h3>
-        <p>The test does what a bug, an attacker, or bad luck can do. Then it asserts the tenant, the database, and the rows.</p>
-      </div>
-      <div class="card rule">
-        <div class="num">03</div>
-        <h3>Run it on each database</h3>
-        <p>101 tests run on SQLite, PostgreSQL, and MySQL. CI also runs them on MariaDB. The tests use real databases, not mocks.</p>
-      </div>
-      <div class="card rule">
-        <div class="num">04</div>
-        <h3>Keep it</h3>
-        <p>When a test finds a leak, the crate gets a fix and the test stays. CI fails below 100&nbsp;% line coverage.</p>
-      </div>
+    </div>
+    <div class="facts-row">
+      <span class="sticker yellow">117 tests</span>
+      <span class="sticker blue">SQLite · PostgreSQL · MySQL · MariaDB</span>
+      <span class="sticker green">100&nbsp;% line coverage</span>
+      <span class="sticker pink">Real databases, no mocks</span>
     </div>
 
     <h3 class="sub">The request lifecycle</h3>
@@ -928,6 +972,7 @@ async fn properties_are_per_tenant(app: Application) {
           <tr><td>A domain that moves to a different tenant, with a 60-second resolver cache</td><td>The next request goes to the new tenant</td></tr>
           <tr><td>A handler that panics</td><td>The next request has no tenant</td></tr>
           <tr><td>80 concurrent requests for 4 tenants on 8 threads</td><td>Each response comes from its own tenant</td></tr>
+          <tr><td>A handler that empties the session, or a tampered session binding</td><td>The session stays bound. Tampering gets 403.</td></tr>
         </tbody>
       </table>
     </div>
@@ -940,9 +985,10 @@ async fn properties_are_per_tenant(app: Application) {
           <tr><td>Two tenants on one task with <code>join!</code>, which switches at each <code>.await</code></td><td>The scopes never cross</td></tr>
           <tr><td>64 tasks on 8 worker threads. The tasks resume on different threads.</td><td>Each task keeps its tenant</td></tr>
           <tr><td>A timeout or <code>select!</code> that cancels a scope, or a panic in a scope</td><td>Nothing stays behind</td></tr>
-          <tr><td>A future that tenant A creates, polled by tenant B</td><td>It reads tenant B. Outside a scope, it fails.</td></tr>
+          <tr><td>A query that tenant A builds, polled by tenant B</td><td>It reads tenant A. It never mixes two databases.</td></tr>
           <tr><td><code>laravel::task::spawn</code>, <code>spawn_blocking</code>, <code>tokio::spawn</code></td><td>The first two keep the tenant. <code>tokio::spawn</code> has none.</td></tr>
           <tr><td>The transaction of tenant A calls <code>run</code> for tenant B, then rolls back</td><td>The write of tenant B stays</td></tr>
+          <tr><td>40 concurrent transactions with a pool of 1 connection</td><td>No deadlock, no crossed tenants</td></tr>
         </tbody>
       </table>
     </div>
@@ -956,24 +1002,13 @@ async fn properties_are_per_tenant(app: Application) {
           <tr><td>A tenant ID that gives the name of the central database</td><td>Refused. The central database stays.</td></tr>
           <tr><td>5 concurrent creates of one ID, and 6 tenants that claim one domain</td><td>One winner each time</td></tr>
           <tr><td>A taken domain, a failed migration, or a rejected registry write during <code>create</code></td><td>Full rollback</td></tr>
+          <tr><td>Concurrent retries of a failed tenant</td><td>One winner. The others cannot roll it back.</td></tr>
+          <tr><td><code>delete</code> with an old tenant value</td><td>A database that a different tenant owns stays</td></tr>
           <tr><td><code>delete</code> while a transaction of the tenant is open</td><td>The sessions end. The database is dropped.</td></tr>
         </tbody>
       </table>
     </div>
 
-    <h3 class="sub">Bugs that the tests found</h3>
-    <ul class="facts">
-      <li>The IDs <code>a-b</code> and <code>a_b</code> used the same database.</li>
-      <li>A failed create dropped a database that existed before. With the ID <code>central</code>, that was the central database.</li>
-      <li><code>delete</code> on a failed tenant dropped a database that the tenant did not own.</li>
-      <li><code>laravel::task::spawn</code> kept the tenant database but lost the tenant.</li>
-      <li>A session of tenant A was valid on the host of tenant B.</li>
-      <li><code>tenancy::url</code> changed URLs on other hosts, and <code>localhost.evil.test</code> matched <code>localhost</code>.</li>
-      <li>The boot check did not examine cache locks or the workflow store.</li>
-      <li>A taken domain left a <code>ready</code> tenant with some of its domains.</li>
-      <li>On MySQL, a copy of a tenant without a database created an empty tenant.</li>
-      <li>Two spellings of one host gave two different domains.</li>
-    </ul>
   </div>
 </section>
 
@@ -981,7 +1016,7 @@ async fn properties_are_per_tenant(app: Application) {
   <div class="wrap">
     <span class="label">Status</span>
     <h2>Prototype status</h2>
-    <p class="intro">The requirements come from an application with more than 40 tenants. The same 101 tests run on SQLite, PostgreSQL, and MySQL, with 100&nbsp;% line coverage.</p>
+    <p class="intro">The requirements come from an application with more than 40 tenants. The same 117 tests run on SQLite, PostgreSQL, and MySQL, with 100&nbsp;% line coverage.</p>
     <div class="status">
       <div class="card done">
         <h3>Tested</h3>
@@ -1038,6 +1073,95 @@ async fn properties_are_per_tenant(app: Application) {
       pre.innerHTML = out + esc(text.slice(last));
     }
   }
+</script>
+
+<script>
+(() => {
+  const svg = document.querySelector('.viz svg');
+  const layer = document.getElementById('viz-packets');
+  if (!svg || !layer) return;
+  const gate = document.getElementById('viz-gate');
+  const routedEl = document.getElementById('viz-routed');
+  const blockedEl = document.getElementById('viz-blocked');
+  const dbs = { acme: 95, globex: 220, central: 345 };
+  const colors = { acme: '#ffde59', globex: '#7fd1ff', central: '#ffffff', attack: '#ff8fc8' };
+  const traffic = [
+    { label: 'GET acme.test', to: 'acme' },
+    { label: 'xacme.test', stamp: '404' },
+    { label: 'GET globex.test', to: 'globex' },
+    { label: 'acme cookie @ globex', stamp: '403' },
+    { label: 'job · acme', to: 'acme' },
+    { label: 'query, no tenant', stamp: 'NoTenant' },
+    { label: 'GET central.test', to: 'central' },
+    { label: 'X-Forwarded-Host', stamp: 'ignored' },
+    { label: 'spawn · globex', to: 'globex' },
+    { label: 'pending tenant', stamp: '503' },
+    { label: 'GET ACME.test:443', to: 'acme' },
+    { label: 'id a_b next to a-b', stamp: 'taken' },
+    { label: 'tokio::spawn', stamp: 'no tenant' },
+    { label: 'GET globex.test', to: 'globex' },
+  ];
+  const NS = 'http://www.w3.org/2000/svg';
+  let next = 0, routed = 0, blocked = 0, timer = null;
+
+  function el(name, attrs, parent) {
+    const node = document.createElementNS(NS, name);
+    for (const key in attrs) node.setAttribute(key, attrs[key]);
+    parent.appendChild(node);
+    return node;
+  }
+
+  function flash(node) {
+    node.classList.add('hit');
+    setTimeout(() => node.classList.remove('hit'), 260);
+  }
+
+  function launch() {
+    const item = traffic[next++ % traffic.length];
+    const width = item.label.length * 11.6 + 24, height = 38;
+    const y0 = 60 + Math.random() * 320;
+    // Arrive at one of four rows of the gate, so packets do not cover each other.
+    const gateY = 100 + (next % 4) * 52;
+    const g = el('g', { class: 'packet' }, layer);
+    el('rect', { x: 5, y: 5, width, height, fill: '#000' }, g);
+    const box = el('rect', { width, height, fill: item.to ? colors[item.to] : colors.attack, stroke: '#000', 'stroke-width': 3 }, g);
+    el('text', { x: 12, y: 25 }, g).textContent = item.label;
+    const at = (x, y, extra = '') => `translate(${x}px, ${y}px)${extra}`;
+    const gateX = 420 - width;
+    const first = g.animate([{ transform: at(10, y0), opacity: 0 }, { transform: at(10, y0), opacity: 1, offset: .1 }, { transform: at(gateX, gateY), opacity: 1 }],
+      { duration: 1700, easing: 'cubic-bezier(.4,0,.2,1)', fill: 'forwards' });
+    first.onfinish = () => item.to ? pass(g, item, width, height, gateX, gateY) : stop_(g, box, item, width, gateX, gateY);
+  }
+
+  function pass(g, item, width, height, gateX, gateY) {
+    const at = (x, y) => `translate(${x}px, ${y}px)`;
+    const end = at(800 - width, dbs[item.to] - height / 2);
+    const move = g.animate([{ transform: at(gateX, gateY) }, { transform: at(600, 220 - height / 2), offset: .4 }, { transform: end }],
+      { duration: 1100, easing: 'ease-in-out', fill: 'forwards' });
+    move.onfinish = () => {
+      flash(document.querySelector(`.viz-db[data-db="${item.to}"]`));
+      routedEl.textContent = ++routed;
+      g.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 300, fill: 'forwards' }).onfinish = () => g.remove();
+    };
+  }
+
+  function stop_(g, box, item, width, gateX, gateY) {
+    const at = (x, y, extra = '') => `translate(${x}px, ${y}px)${extra}`;
+    box.setAttribute('fill', '#ff6b6b');
+    flash(gate);
+    const stamp = el('text', { class: 'stamp', x: -12, y: 27, 'text-anchor': 'end' }, g);
+    stamp.textContent = item.stamp;
+    blockedEl.textContent = ++blocked;
+    g.animate([{ transform: at(gateX, gateY) }, { transform: at(gateX - 14, gateY), offset: .12 }, { transform: at(gateX, gateY), offset: .24 },
+      { transform: at(gateX, gateY), offset: .55 }, { transform: at(gateX - 60, gateY + 130, ' rotate(-10deg)'), opacity: 0 }],
+      { duration: 1300, easing: 'ease-in', fill: 'forwards' }).onfinish = () => g.remove();
+  }
+
+  const reduced = window.matchMedia('(prefers-reduced-motion: reduce)');
+  function start() { if (!timer && !reduced.matches) { launch(); timer = setInterval(launch, 950); } }
+  function pause() { clearInterval(timer); timer = null; }
+  new IntersectionObserver(([entry]) => entry.isIntersecting ? start() : pause()).observe(svg);
+})();
 </script>
 </body>
 </html>

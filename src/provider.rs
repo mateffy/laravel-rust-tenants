@@ -15,11 +15,13 @@ use crate::{Domain, NO_TENANT, TenancyConfig, Tenant, TenantId};
 
 /// Registers tenancy. `tenant_migrations` is the set every tenant database is migrated with,
 /// usually `laravel::db::migrations!("database/tenant_migrations")`.
+#[derive(Debug)]
 pub struct TenancyServiceProvider {
     tenant_migrations: Migrations,
 }
 
 impl TenancyServiceProvider {
+    /// A provider that migrates each tenant database with `tenant_migrations`.
     pub fn new(tenant_migrations: Migrations) -> Self {
         Self { tenant_migrations }
     }
@@ -40,21 +42,21 @@ impl ServiceProvider for TenancyServiceProvider {
         app.discover(env!("CARGO_CRATE_NAME"));
     }
 
-    async fn boot(&self, app: &Container) -> laravel::Result<()> {
+    fn boot(&self, app: &Container) -> impl Future<Output = laravel::Result<()>> + Send {
         let problems = misconfigurations(app.config());
-        if problems.is_empty() {
+        std::future::ready(if problems.is_empty() {
             Ok(())
         } else {
             Err(laravel::Error::msg(format!(
                 "tenancy is misconfigured:\n- {}",
                 problems.join("\n- ")
             )))
-        }
+        })
     }
 }
 
 /// Everything that would let tenant data reach the wrong database.
-pub fn misconfigurations(config: &Config) -> Vec<String> {
+pub(crate) fn misconfigurations(config: &Config) -> Vec<String> {
     let tenancy = config.section::<TenancyConfig>();
     let database = config.section::<Database>();
     let central = &tenancy.central_connection;
@@ -117,7 +119,7 @@ pub fn misconfigurations(config: &Config) -> Vec<String> {
 
 /// List every tenant with its status and domains.
 #[command("tenants:list")]
-pub async fn list_tenants(console: &mut Console) -> laravel::Result<()> {
+pub(crate) async fn list_tenants(console: &mut Console) -> laravel::Result<()> {
     for tenant in Tenant::all().await? {
         let domains: Vec<String> = tenant.domains().await?.into_iter().map(String::from).collect();
         console.line(format!(
@@ -133,7 +135,7 @@ pub async fn list_tenants(console: &mut Console) -> laravel::Result<()> {
 
 /// Run the tenant migrations on the given tenants, or on every ready tenant.
 #[command("tenants:migrate")]
-pub async fn migrate_tenants(
+pub(crate) async fn migrate_tenants(
     /// Only these tenants.
     #[arg(long = "tenant")]
     tenants: Vec<String>,
@@ -164,7 +166,7 @@ pub async fn migrate_tenants(
 
 /// Create a tenant with its database and domains.
 #[command("tenants:create")]
-pub async fn create_tenant(
+pub(crate) async fn create_tenant(
     /// The tenant id, such as `acme`.
     id: String,
     /// The tenant's display name.

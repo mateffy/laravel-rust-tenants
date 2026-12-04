@@ -1,6 +1,6 @@
 use laravel::db::{AnyTransaction, Driver};
 
-pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
+pub(crate) async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
     tx.schema()
         .create("tenants", |table| {
             table.string("id").length(63).primary();

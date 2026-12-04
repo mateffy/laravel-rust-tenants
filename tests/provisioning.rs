@@ -16,7 +16,12 @@ fn app_with_broken_migrations() -> Application {
 }
 
 async fn central_tenant_count() -> i64 {
-    db::table("tenants").connection("central").count().await.unwrap() as i64
+    db::table("tenants")
+        .connection("central")
+        .count()
+        .await
+        .unwrap()
+        .cast_signed()
 }
 
 #[laravel::test(app = common::create)]
@@ -272,7 +277,7 @@ async fn copying_a_tenant_copies_its_data_and_nothing_flows_back(_app: Applicati
         vec!["copied".to_owned(), "only in the source".to_owned()]
     );
     // Domains are not copied.
-    assert!(copy.domains().await.unwrap().is_empty());
+    assert_eq!(copy.domains().await.unwrap(), Vec::<Domain>::new());
 
     cleanup([source, copy]).await;
 }
@@ -322,7 +327,7 @@ async fn one_domain_belongs_to_one_tenant_in_every_spelling(_app: Application) {
     // Adding it again to its own tenant is rejected too, not duplicated.
     assert!(matches!(a.add_domain(&domain).await, Err(Error::DomainTaken(_))));
     assert_eq!(a.domains().await.unwrap(), vec![domain]);
-    assert!(b.domains().await.unwrap().is_empty());
+    assert_eq!(b.domains().await.unwrap(), Vec::<Domain>::new());
 
     cleanup([a, b]).await;
 }
@@ -524,7 +529,7 @@ async fn registry_write_errors_surface_and_leave_nothing_behind(_app: Applicatio
     let error = acme.add_domain(&domain).await.unwrap_err();
     assert!(error.to_string().contains("rejected by a test trigger"), "{error}");
     assert!(!matches!(error, Error::DomainTaken(_)));
-    assert!(acme.domains().await.unwrap().is_empty());
+    assert_eq!(acme.domains().await.unwrap(), Vec::<Domain>::new());
 
     // A rejected domain during creation fails the whole tenant.
     let id = unique_id("half");
@@ -558,4 +563,154 @@ async fn a_sqlite_file_that_cannot_be_deleted_is_an_error_not_a_silent_leftover(
 
     std::fs::remove_dir(&blocker).unwrap();
     cleanup([stuck]).await;
+}
+
+/// A `failed` registry row whose database doesn't exist, as a failed provisioning leaves it.
+async fn failed_tenant(label: &str) -> Tenant {
+    let id = unique_id(label);
+    common::insert_tenant_row(
+        id.as_str(),
+        "failed",
+        &format!("tenancy_test_{}", id.as_str().replace('-', "_")),
+    )
+    .await;
+    Tenant::find_or_fail(&id).await.unwrap()
+}
+
+#[laravel::test(app = common::create)]
+async fn concurrent_retries_of_a_failed_tenant_have_one_winner(_app: Application) {
+    setup_central().await;
+    let failed = failed_tenant("retry-rush").await;
+    let domain = Domain::parse(&format!("{}.test", failed.id)).unwrap();
+
+    let results = futures::future::join_all(
+        (0..5).map(|_| provision::create(NewTenant::new(failed.id.clone(), "rush").domain(domain.clone()))),
+    )
+    .await;
+
+    let winners: Vec<&Tenant> = results.iter().filter_map(|result| result.as_ref().ok()).collect();
+    assert_eq!(winners.len(), 1, "{results:?}");
+    for result in &results {
+        if let Err(error) = result {
+            assert!(matches!(error, Error::TenantExists(id) if *id == failed.id), "{error}");
+        }
+    }
+    // The losers didn't roll back the winner's database, domains, or status.
+    let winner = Tenant::find_or_fail(&failed.id).await.unwrap();
+    assert_eq!(winner.status, TenantStatus::Ready);
+    assert!(tenancy::database::exists(&winner).await.unwrap());
+    assert_eq!(winner.domains().await.unwrap(), vec![domain]);
+    assert_eq!(run(&winner, note_count()).await.unwrap().unwrap(), 0);
+
+    cleanup([winner]).await;
+}
+
+#[laravel::test(app = common::create)]
+async fn a_retry_takes_the_new_name_and_data(_app: Application) {
+    setup_central().await;
+    let failed = failed_tenant("renamed").await;
+    let mut new = NewTenant::new(failed.id.clone(), "Fixed name");
+    new.data = serde_json::json!({ "plan": "fixed" });
+
+    let retried = provision::create(new).await.unwrap();
+
+    assert_eq!(retried.name, "Fixed name");
+    assert_eq!(retried.data, serde_json::json!({ "plan": "fixed" }));
+    assert_eq!(Tenant::find_or_fail(&failed.id).await.unwrap(), retried);
+    cleanup([retried]).await;
+}
+
+#[laravel::test(app = common::create)]
+async fn deleting_a_stale_failed_value_still_drops_the_retried_database(_app: Application) {
+    setup_central().await;
+    let stale = failed_tenant("stale").await;
+    let retried = provision::create(NewTenant::new(stale.id.clone(), "stale"))
+        .await
+        .unwrap();
+    run(&retried, insert_note("must not outlive the tenant"))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // An admin page loaded the tenant while it was failed, then deletes it after the retry.
+    provision::delete(stale).await.unwrap();
+
+    assert_eq!(Tenant::find(&retried.id).await.unwrap(), None);
+    assert!(
+        !tenancy::database::exists(&retried).await.unwrap(),
+        "no orphaned database"
+    );
+}
+
+#[laravel::test(app = common::create)]
+async fn deleting_a_stale_value_never_drops_a_database_that_another_tenant_now_owns(_app: Application) {
+    setup_central().await;
+    let dashed = bare_tenant("reuse").await;
+    provision::delete(dashed.clone()).await.unwrap();
+    // `reuse-1-2` and `reuse_1_2` have the same database name; with the first gone, it's free.
+    let underscored = TenantId::new(dashed.id.as_str().replace('-', "_")).unwrap();
+    let owner = provision::create(NewTenant::new(underscored, "owner")).await.unwrap();
+    assert_eq!(owner.database_name(), dashed.database_name());
+    run(&owner, insert_note("owned by the new tenant"))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // A second delete with the old value, for example a retried job.
+    provision::delete(dashed).await.unwrap();
+
+    assert!(tenancy::database::exists(&owner).await.unwrap());
+    assert_eq!(
+        run(&owner, notes()).await.unwrap().unwrap(),
+        vec!["owned by the new tenant".to_owned()]
+    );
+    assert_eq!(Tenant::find(&owner.id).await.unwrap().as_ref(), Some(&owner));
+    cleanup([owner]).await;
+}
+
+#[laravel::test(app = common::create)]
+async fn unicode_names_and_large_data_round_trip_exactly(_app: Application) {
+    setup_central().await;
+    let id = unique_id("unicode");
+    let name = "Ünïcödé GmbH 🏢 — 東京 'quoted' \"double\" \\ ; DROP TABLE tenants";
+    let data = serde_json::json!({
+        "blob": "x".repeat(512 * 1024),
+        "nested": { "emoji": "🙂", "list": (0..1000).collect::<Vec<_>>() },
+    });
+    let mut new = NewTenant::new(id.clone(), name);
+    new.data = data.clone();
+
+    let created = provision::create(new).await.unwrap();
+
+    let found = Tenant::find_or_fail(&id).await.unwrap();
+    assert_eq!(found.name, name);
+    assert_eq!(found.data, data);
+    assert_eq!(found, created);
+    cleanup([created]).await;
+}
+
+fn app_with_creating_sqlite_server() -> Application {
+    common::configure()
+        .with_env("TENANCY_DATABASE_SERVER", format!("{}?mode=rwc", common::server()))
+        .create()
+}
+
+#[laravel::test(app = app_with_creating_sqlite_server)]
+async fn a_query_never_creates_a_missing_sqlite_tenant_file_even_if_the_server_asks_to(_app: Application) {
+    if common::driver() != common::TestDriver::Sqlite {
+        return;
+    }
+    setup_central().await;
+    let vanished = bare_tenant("vanished").await;
+    let file = format!("{}/{}.sqlite", common::sqlite_directory(), vanished.database_name());
+    assert!(std::path::Path::new(&file).exists());
+    tenancy::database::drop(&vanished).await.unwrap();
+
+    assert!(run(&vanished, note_count()).await.unwrap().is_err());
+    assert!(
+        !std::path::Path::new(&file).exists(),
+        "`mode=rwc` must not reach tenant URLs"
+    );
+
+    provision::delete(vanished).await.unwrap();
 }

@@ -35,6 +35,19 @@ async fn session_owner(session: Session) -> String {
     session.get::<String>(SESSION_KEY).unwrap_or_default()
 }
 
+/// A logout that empties the session and then stores new data, as a login after it would.
+async fn invalidate_session(session: Session) -> laravel::Result<String> {
+    session.invalidate()?;
+    session.put("cart", "full");
+    Ok("invalidated".to_owned())
+}
+
+async fn flush_session(session: Session) -> String {
+    session.flush();
+    session.put("cart", "full");
+    "flushed".to_owned()
+}
+
 async fn context_tenant() -> String {
     laravel::context::get::<String>("tenant").unwrap_or_else(|| "none".to_owned())
 }
@@ -61,6 +74,8 @@ fn routes(builder: laravel::foundation::ApplicationBuilder) -> Application {
                     route.get("/domain", domain);
                     route.get("/urls", urls);
                     route.get("/session", session_owner);
+                    route.post("/session/invalidate", invalidate_session);
+                    route.post("/session/flush", flush_session);
                     route.get("/context", context_tenant);
                     route.post("/notes", write_note);
                     route.get("/boom", boom);
@@ -102,7 +117,7 @@ fn whoami_of(tenant: &Tenant) -> String {
 async fn body(app: &Application, path: &str, host: &str) -> String {
     let response = app.get(path).header("host", host).await;
     response.assert_ok();
-    response.text().to_owned()
+    response.text().clone()
 }
 
 #[laravel::test(app = create)]
@@ -478,7 +493,7 @@ async fn concurrent_requests_for_many_tenants_never_cross(app: Application) {
         let app = &app;
         async move {
             let response = app.get("/whoami").header("host", host(tenant)).await;
-            (response.assert_ok().text().to_owned(), whoami_of(tenant))
+            (response.assert_ok().text().clone(), whoami_of(tenant))
         }
     });
     for (seen, expected) in futures::future::join_all(requests).await {
@@ -501,10 +516,11 @@ async fn removed_domains_stop_resolving(app: Application) {
     cleanup([acme]).await;
 }
 
-#[derive(Queueable)]
-pub struct RecordNote {
-    pub tenant: TenantId,
-    pub body: String,
+/// Writes a note as its tenant.
+#[derive(Debug, Queueable)]
+pub(crate) struct RecordNote {
+    tenant: TenantId,
+    body: String,
 }
 
 #[job]
@@ -520,9 +536,10 @@ impl RecordNote {
     }
 }
 
-#[derive(Queueable)]
-pub struct ForgotTheTenant {
-    pub body: String,
+/// Writes a note without `jobs::scoped`.
+#[derive(Debug, Queueable)]
+pub(crate) struct ForgotTheTenant {
+    body: String,
 }
 
 #[job]
@@ -604,6 +621,168 @@ async fn routes_without_a_session_still_get_their_tenant(app: Application) {
         .header("host", "central.test")
         .await
         .assert_not_found();
+
+    cleanup([a, b]).await;
+}
+
+#[laravel::test(app = create)]
+async fn a_session_stays_bound_after_the_handler_empties_it(app: Application) {
+    setup_central().await;
+    let (a, b) = (tenant("a").await, tenant("b").await);
+
+    for path in ["/session/invalidate", "/session/flush"] {
+        let response = app
+            .post(path)
+            .header("host", host(&a))
+            .with_session(json!({ SESSION_KEY: a.id.as_str(), "role": "admin" }))
+            .await;
+        response
+            .assert_ok()
+            .assert_session_has("cart", "full")
+            .assert_session_has(SESSION_KEY, a.id.as_str());
+    }
+
+    // What the emptied session now holds is still refused on b's host.
+    app.get("/session")
+        .header("host", host(&b))
+        .with_session(json!({ SESSION_KEY: a.id.as_str(), "cart": "full" }))
+        .await
+        .assert_forbidden();
+
+    cleanup([a, b]).await;
+}
+
+#[laravel::test(app = create)]
+async fn a_session_binding_that_is_not_a_tenant_id_string_is_refused(app: Application) {
+    setup_central().await;
+    let acme = tenant("acme").await;
+
+    for binding in [
+        json!(""),
+        json!(acme.id.as_str().to_uppercase()),
+        json!(format!(" {}", acme.id)),
+        json!(1),
+        json!(null),
+        json!([acme.id.as_str()]),
+        json!({ "id": acme.id.as_str() }),
+    ] {
+        app.get("/session")
+            .header("host", host(&acme))
+            .with_session(json!({ SESSION_KEY: binding.clone() }))
+            .await
+            .assert_forbidden();
+        assert_eq!(
+            tenancy::run(&acme, note_count()).await.unwrap().unwrap(),
+            0,
+            "{binding}"
+        );
+    }
+
+    cleanup([acme]).await;
+}
+
+#[laravel::test(app = create)]
+async fn refusals_never_name_another_tenant_or_its_database(app: Application) {
+    setup_central().await;
+    let (a, b) = (tenant("a").await, tenant("b").await);
+    let pending = unique_id("pending");
+    let pending_database = format!("tenancy_test_{}", pending.as_str().replace('-', "_"));
+    common::insert_tenant_row(pending.as_str(), "pending", &pending_database).await;
+    let pending_tenant = Tenant::find_or_fail(&pending).await.unwrap();
+    let pending_host = host(&pending_tenant);
+    pending_tenant
+        .add_domain(&Domain::parse(&pending_host).unwrap())
+        .await
+        .unwrap();
+
+    let replayed = app
+        .get("/whoami")
+        .header("host", host(&b))
+        .with_session(json!({ SESSION_KEY: a.id.as_str() }))
+        .await;
+    replayed.assert_forbidden();
+    let lookalike = app.get("/whoami").header("host", format!("www.{}", host(&a))).await;
+    lookalike.assert_not_found();
+    let not_ready = app.get("/whoami").header("host", &pending_host).await;
+    not_ready.assert_status(503);
+
+    for (response, secrets) in [
+        (&replayed, [a.id.to_string(), a.database_name()]),
+        (&lookalike, [a.id.to_string(), a.database_name()]),
+        (&not_ready, [pending_database.clone(), "status: pending".to_owned()]),
+    ] {
+        for secret in secrets {
+            assert!(!response.text().contains(&secret), "{secret} in {}", response.text());
+        }
+    }
+
+    common::delete_tenant_row(pending.as_str()).await;
+    cleanup([a, b]).await;
+}
+
+fn create_with_odd_central_domains() -> Application {
+    routes(common::configure().with_env(
+        "TENANCY_CENTRAL_DOMAINS",
+        " Admin-Central.Test. ,ops.test:8080,,*.wild.test,https://Portal.Test:443/login",
+    ))
+}
+
+#[laravel::test(app = create_with_odd_central_domains)]
+async fn central_domains_in_the_config_are_normalized_like_hosts(app: Application) {
+    setup_central().await;
+    let acme = bare_tenant("acme").await;
+
+    for central in [
+        "admin-central.test",
+        "ADMIN-CENTRAL.TEST.",
+        "ops.test:8080",
+        "portal.test",
+    ] {
+        assert_eq!(body(&app, "/central", central).await, "central", "{central}");
+        app.get("/whoami").header("host", central).await.assert_not_found();
+        let claimed = acme.add_domain(&Domain::parse(central).unwrap()).await;
+        assert!(
+            matches!(claimed, Err(tenancy::Error::DomainTaken(_))),
+            "{central}: {claimed:?}"
+        );
+    }
+    // Only the exact entries are central: another port, and an invalid wildcard entry, are not.
+    for other in ["ops.test", "ops.test:8081", "x.wild.test", "central.test"] {
+        app.get("/central").header("host", other).await.assert_not_found();
+    }
+    assert_eq!(acme.domains().await.unwrap(), Vec::<Domain>::new());
+
+    cleanup([acme]).await;
+}
+
+#[laravel::test(app = create_cached)]
+async fn a_domain_that_moves_during_lookups_is_never_cached_for_its_old_tenant(app: Application) {
+    setup_central().await;
+    let (a, b) = (tenant("a").await, bare_tenant("b").await);
+    let domain = Domain::parse(&host(&a)).unwrap();
+
+    for round in 0..12 {
+        let (from, to) = if round % 2 == 0 { (&a, &b) } else { (&b, &a) };
+        // Lookups start before, during, and after the move.
+        let lookups = futures::future::join_all((0..12).map(|i| {
+            let app = &app;
+            let domain = &domain;
+            async move {
+                for _ in 0..i {
+                    tokio::task::yield_now().await;
+                }
+                app.get("/api/whoami").header("host", domain.as_str()).await;
+            }
+        }));
+        let moved = async {
+            from.remove_domain(&domain).await.unwrap();
+            to.add_domain(&domain).await.unwrap();
+        };
+        tokio::join!(lookups, moved);
+
+        let response = app.get("/api/whoami").header("host", domain.as_str()).await;
+        assert_eq!(response.text(), whoami_of(to), "round {round}: {}", response.status());
+    }
 
     cleanup([a, b]).await;
 }

@@ -14,17 +14,24 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: rustfmt, clippy
+      # Installs the toolchain and components from rust-toolchain.toml.
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
-      - run: cargo fmt --check
-      - run: cargo clippy --all-targets -- -D warnings
-      - name: Build each database feature on its own
-        run: |
-          for feature in postgres mysql sqlite; do
-            cargo check --no-default-features --features "$feature"
-          done
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny,cargo-machete,taplo-cli,typos-cli
+      - run: scripts/check.sh
+
+  msrv:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v5
+      - run: rustup toolchain install 1.99 --profile minimal
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: msrv
+      - name: Build with the minimum supported Rust version (rust-version in Cargo.toml)
+        run: cargo +1.99 check --all-features --all-targets
 
   test:
     runs-on: ubuntu-latest
@@ -52,7 +59,7 @@ jobs:
       TENANCY_TEST_MYSQL: ${{ matrix.driver == 'mariadb' && 'mariadb://root:secret@127.0.0.1:33306' || 'mysql://root:secret@127.0.0.1:33306' }}
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           key: ${{ matrix.driver }}
@@ -83,9 +90,7 @@ jobs:
         ports: ["33306:3306"]
     steps:
       - uses: actions/checkout@v5
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          components: llvm-tools-preview
+      - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
           key: coverage

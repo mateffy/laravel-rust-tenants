@@ -21,11 +21,14 @@ use crate::{Error, Result, Tenant};
 /// The connection that runs `CREATE DATABASE` and similar statements on server databases.
 const ADMIN_CONNECTION: &str = "tenancy:admin";
 
+/// The kind of server that holds the tenant databases.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Adapter {
+    /// PostgreSQL.
     Postgres,
     /// MySQL and MariaDB.
     MySql,
+    /// SQLite, with one file for each tenant.
     Sqlite,
 }
 
@@ -81,6 +84,7 @@ pub fn disconnect(tenant: &Tenant) {
     db::manager().remove_connection(&name);
 }
 
+/// Whether the database of `tenant` exists.
 pub async fn exists(tenant: &Tenant) -> Result<bool> {
     let name = tenant.database_name();
     let found: Option<i64> = match Adapter::current()? {
@@ -103,6 +107,7 @@ pub async fn exists(tenant: &Tenant) -> Result<bool> {
     Ok(found.is_some())
 }
 
+/// Creates the empty database of `tenant`.
 pub async fn create(tenant: &Tenant) -> Result<()> {
     let name = tenant.database_name();
     let database = identifier(&name)?;
@@ -118,7 +123,7 @@ pub async fn create(tenant: &Tenant) -> Result<()> {
         }
         Adapter::Sqlite => {
             let path = sqlite_path(database)?;
-            std::fs::create_dir_all(path.parent().expect("a tenant file is inside its directory"))?;
+            std::fs::create_dir_all(sqlite_directory(&config().database_server, &base_path()))?;
             // An empty file is an empty SQLite database.
             std::fs::File::create_new(&path)?;
         }
@@ -168,6 +173,8 @@ pub async fn create_from(tenant: &Tenant, source: &Tenant) -> Result<()> {
     Ok(())
 }
 
+/// Drops the database of `tenant`, after its connections close. A missing database is not an
+/// error.
 pub async fn drop(tenant: &Tenant) -> Result<()> {
     let name = tenant.database_name();
     let database = identifier(&name)?;
@@ -301,7 +308,7 @@ fn with_database(server: &str, database: Option<&str>) -> String {
         .split_once('?')
         .map_or((server, ""), |(base, query)| (base, query));
     let base = base.trim_end_matches('/');
-    let path = database.map(|database| format!("/{database}")).unwrap_or_default();
+    let path = database.map_or_else(String::new, |database| format!("/{database}"));
     let query = if query.is_empty() {
         String::new()
     } else {
@@ -313,25 +320,31 @@ fn with_database(server: &str, database: Option<&str>) -> String {
 
 /// The file of a SQLite tenant database. A relative directory is relative to the application.
 fn sqlite_path(database: &str) -> Result<PathBuf> {
-    let base = laravel::config()
+    sqlite_file(&config().database_server, &base_path(), database)
+}
+
+/// The directory of the application, which relative SQLite directories start from.
+fn base_path() -> PathBuf {
+    laravel::config()
         .section::<laravel::config::app::App>()
         .base_path
-        .clone();
-    sqlite_file(&config().database_server, &base, database)
+        .clone()
 }
 
 fn sqlite_file(server: &str, base: &Path, database: &str) -> Result<PathBuf> {
     let database = identifier(database)?;
+    Ok(sqlite_directory(server, base).join(format!("{database}.sqlite")))
+}
+
+/// The directory in `server`, such as `storage/tenants` in `sqlite://storage/tenants`.
+fn sqlite_directory(server: &str, base: &Path) -> PathBuf {
     let directory = server.split('?').next().unwrap_or_default();
-    let directory = directory.trim_start_matches("sqlite:").trim_start_matches("//");
-    let directory = Path::new(directory);
-    let directory = if directory.is_absolute() {
+    let directory = Path::new(directory.trim_start_matches("sqlite:").trim_start_matches("//"));
+    if directory.is_absolute() {
         directory.to_path_buf()
     } else {
         base.join(directory)
-    };
-
-    Ok(directory.join(format!("{database}.sqlite")))
+    }
 }
 
 /// Database names are interpolated into DDL and file names, so they may only contain `[a-z0-9_]`.

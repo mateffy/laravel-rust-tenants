@@ -201,3 +201,61 @@ async fn for_each_tenant_runs_each_in_its_own_scope_and_isolates_failures(_app: 
     common::delete_tenant_row(id.as_str()).await;
     cleanup([a, b]).await;
 }
+
+#[laravel::test(app = common::create)]
+async fn for_each_tenant_builds_each_tenants_work_inside_that_tenant(_app: Application) {
+    let _serial = SERIAL.lock().await;
+    setup_central().await;
+    let (a, caller) = (bare_tenant("each-a").await, bare_tenant("each-caller").await);
+    tenancy::run(&caller, common::insert_note("only in the caller"))
+        .await
+        .unwrap()
+        .unwrap();
+
+    // Called from a tenant request, with work that reads the tenant and builds its query before
+    // its first `.await`.
+    let results = tenancy::run(&caller, async {
+        for_each_tenant(vec![a.clone()], 1, |_tenant| {
+            let seen = try_current().map(|context| context.id().clone());
+            let count = laravel::db::table("notes").count();
+            async move { Ok((seen, count.await.map_err(Error::from)?)) }
+        })
+        .await
+    })
+    .await
+    .unwrap();
+
+    assert_eq!(results[0].1.as_ref().unwrap(), &(Some(a.id.clone()), 0));
+    cleanup([a, caller]).await;
+}
+
+#[laravel::test(app = common::create)]
+async fn migrate_many_migrates_a_tenant_listed_twice_once(_app: Application) {
+    let _serial = SERIAL.lock().await;
+    setup_central().await;
+    let fresh = unmigrated_tenant("twice").await;
+
+    let results = migrate_many(&[fresh.id.clone(), fresh.id.clone()], 2).await.unwrap();
+
+    assert_eq!(results.len(), 1, "{results:?}");
+    assert_eq!(results[0].0, fresh.id);
+    assert_eq!(results[0].1.as_ref().unwrap(), &1);
+    assert_eq!(tenancy::run(&fresh, note_count()).await.unwrap().unwrap(), 0);
+    cleanup([fresh]).await;
+}
+
+#[laravel::test(app = common::create)]
+async fn migrating_a_tenant_while_it_is_deleted_never_recreates_its_database(_app: Application) {
+    let _serial = SERIAL.lock().await;
+    setup_central().await;
+    let doomed = bare_tenant("doomed").await;
+
+    let (_, deleted) = tokio::join!(
+        migrate_many(std::slice::from_ref(&doomed.id), 1),
+        tenancy::provision::delete(doomed.clone())
+    );
+
+    deleted.unwrap();
+    assert!(!tenancy::database::exists(&doomed).await.unwrap());
+    assert_eq!(Tenant::find(&doomed.id).await.unwrap(), None);
+}

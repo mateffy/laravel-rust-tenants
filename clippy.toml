@@ -1,0 +1,6 @@
+# `tokio::spawn` drops the tenant scope and the Laravel context. Use `tenancy::spawn` or
+# `laravel::task::spawn`. Tests that attack this on purpose allow it locally.
+disallowed-methods = [
+    { path = "tokio::spawn", reason = "loses the tenant scope and the Laravel context; use tenancy::spawn" },
+    { path = "tokio::task::spawn", reason = "loses the tenant scope and the Laravel context; use tenancy::spawn" },
+]

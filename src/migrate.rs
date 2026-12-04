@@ -1,5 +1,6 @@
 //! Tenant migrations and running work across many tenants.
 
+use std::collections::HashSet;
 use std::future::Future;
 
 use futures::StreamExt;
@@ -27,35 +28,37 @@ pub async fn migrate(tenant: &Tenant) -> Result<usize> {
 }
 
 /// Runs `work` once per tenant, each inside its own tenant scope, at most `concurrency` at a time.
-/// A failing tenant doesn't stop the others; every tenant's result is returned, in input order.
+/// `work` itself is called inside the scope too, so code before its first `.await` also runs as
+/// the tenant. A failing tenant doesn't stop the others; every tenant's result is returned, in
+/// input order.
 pub async fn for_each_tenant<F, Fut, T>(tenants: Vec<Tenant>, concurrency: usize, work: F) -> Vec<(TenantId, Result<T>)>
 where
     F: Fn(Tenant) -> Fut,
     Fut: Future<Output = Result<T>>,
 {
+    let work = &work;
     futures::stream::iter(tenants)
-        .map(|tenant| {
-            let future = work(tenant.clone());
-            async move {
-                let result = match run(&tenant, future).await {
-                    Ok(result) => result,
-                    Err(error) => Err(error),
-                };
-                (tenant.id, result)
-            }
+        .map(|tenant| async move {
+            let result = match run(&tenant, async { work(tenant.clone()).await }).await {
+                Ok(result) => result,
+                Err(error) => Err(error),
+            };
+            (tenant.id, result)
         })
         .buffered(concurrency.max(1))
         .collect()
         .await
 }
 
-/// Migrates `tenants`, or every ready tenant when `tenants` is empty.
+/// Migrates `tenants`, or every ready tenant when `tenants` is empty. A tenant listed twice is
+/// migrated once: two migrators on one database would race.
 pub async fn migrate_many(tenants: &[TenantId], concurrency: usize) -> Result<Vec<(TenantId, Result<usize>)>> {
     let mut selected = Vec::new();
     if tenants.is_empty() {
         selected = Tenant::all().await?;
     } else {
-        for id in tenants {
+        let mut seen = HashSet::new();
+        for id in tenants.iter().filter(|id| seen.insert(*id)) {
             selected.push(Tenant::find_or_fail(id).await?);
         }
     }

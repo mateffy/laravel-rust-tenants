@@ -27,6 +27,10 @@ async fn whoami() -> Option<(String, String)> {
     Some((context.id().to_string(), current_database().await.unwrap()))
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "compared with `whoami`, which returns an `Option`"
+)]
 fn me(tenant: &Tenant) -> Option<(String, String)> {
     Some((tenant.id.to_string(), tenant.database_name()))
 }
@@ -112,6 +116,10 @@ fn framework_spawns_follow_the_tenant_on_other_threads() {
 }
 
 #[test]
+#[expect(
+    clippy::disallowed_methods,
+    reason = "requests need their own tasks to run on several threads, like a server"
+)]
 fn concurrent_requests_on_many_threads_never_cross() {
     tokio::runtime::Builder::new_multi_thread()
         .worker_threads(8)
@@ -148,7 +156,7 @@ fn concurrent_requests_on_many_threads_never_cross() {
                     let response = app.get("/whoami").header("host", format!("{}.test", tenant.id)).await;
                     response.assert_ok();
                     (
-                        response.text().to_owned(),
+                        response.text().clone(),
                         format!("{}@{}", tenant.id, tenant.database_name()),
                     )
                 })

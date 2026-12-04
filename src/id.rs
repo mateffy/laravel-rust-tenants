@@ -13,6 +13,8 @@ use crate::Error;
 pub struct TenantId(String);
 
 impl TenantId {
+    /// Validates `id`: 1 to 63 characters of `a-z`, `0-9`, `-`, and `_`, starting with a letter or
+    /// digit.
     pub fn new(id: impl Into<String>) -> Result<Self, Error> {
         let id = id.into();
         let valid = (1..=63).contains(&id.len())
@@ -28,6 +30,7 @@ impl TenantId {
         }
     }
 
+    /// The id as text.
     pub fn as_str(&self) -> &str {
         &self.0
     }
@@ -101,6 +104,7 @@ impl Domain {
         }))
     }
 
+    /// The normalized host as text.
     pub fn as_str(&self) -> &str {
         &self.0
     }

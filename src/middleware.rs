@@ -14,6 +14,7 @@ use crate::context::{enter, scope};
 use crate::resolver::{Resolution, resolve};
 use crate::{Error, Tenant};
 
+/// Runs the route as the tenant of the host. Central and unknown hosts get 404.
 #[middleware]
 pub async fn require_tenant(request: Request, next: Next) -> laravel::Result<Response> {
     match resolve(&request.origin()).await? {
@@ -22,6 +23,7 @@ pub async fn require_tenant(request: Request, next: Next) -> laravel::Result<Res
     }
 }
 
+/// Runs the route as the tenant of the host, or without a tenant on central and unknown hosts.
 #[middleware]
 pub async fn optional_tenant(request: Request, next: Next) -> laravel::Result<Response> {
     match resolve(&request.origin()).await? {
@@ -30,6 +32,7 @@ pub async fn optional_tenant(request: Request, next: Next) -> laravel::Result<Re
     }
 }
 
+/// Runs the route without a tenant on central hosts. Tenant and unknown hosts get 404.
 #[middleware]
 pub async fn central_only(request: Request, next: Next) -> laravel::Result<Response> {
     match resolve(&request.origin()).await? {
@@ -50,15 +53,22 @@ async fn run_as(tenant: Tenant, domain: crate::Domain, request: Request, next: N
 
     // Sessions live in the central database, so a session id would be valid on every tenant's
     // host. Bind each session to its tenant: a cookie copied from tenant A to tenant B gets 403,
-    // and never signs in user 1 of B as user 1 of A.
-    if let Ok(session) = request.session() {
-        match session.get::<String>(SESSION_KEY) {
+    // and never signs in user 1 of B as user 1 of A. A binding that isn't this tenant's id, in
+    // any form, is a mismatch.
+    let session = request.session().ok().cloned();
+    if let Some(session) = &session {
+        match session.get::<serde_json::Value>(SESSION_KEY) {
             Some(owner) if owner != tenant.id.as_str() => laravel::abort!(403),
-            Some(_) => {}
-            None => session.put(SESSION_KEY, tenant.id.as_str()),
+            _ => session.put(SESSION_KEY, tenant.id.as_str()),
         }
     }
     laravel::context::add("tenant", tenant.id.to_string());
 
-    Ok(scope(Some(context), next.run(request)).await)
+    let response = scope(Some(context), next.run(request)).await;
+    // The handler may have emptied the session (`flush`, `invalidate`); what it stored after
+    // that must stay bound too.
+    if let Some(session) = session {
+        session.put(SESSION_KEY, tenant.id.as_str());
+    }
+    Ok(response)
 }

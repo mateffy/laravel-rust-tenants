@@ -11,9 +11,11 @@ use crate::{Domain, Error, Result, TenancyConfig, TenantId};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
+/// Where a tenant is in its life cycle.
 pub enum TenantStatus {
     /// Created in the registry; its database isn't provisioned yet.
     Pending,
+    /// Provisioned. Only a ready tenant can be entered.
     Ready,
     /// Provisioning failed and was rolled back. `provision::create` may retry it.
     Failed,
@@ -43,12 +45,16 @@ impl fmt::Display for TenantStatus {
     }
 }
 
+/// A tenant, as the central registry stores it.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Tenant {
+    /// The id, which also gives the database name.
     pub id: TenantId,
+    /// The display name.
     pub name: String,
     /// Application data; tenancy doesn't read it.
     pub data: Value,
+    /// The status in the life cycle.
     pub status: TenantStatus,
     /// Stored when the tenant is created, so a later `TENANCY_DATABASE_PREFIX` change doesn't move
     /// it, and the unique index stops two tenants from sharing one database.
@@ -98,6 +104,7 @@ fn domains() -> db::Builder {
 }
 
 impl Tenant {
+    /// The tenant with this id, or `None`.
     pub async fn find(id: &TenantId) -> Result<Option<Self>> {
         let row: Option<TenantRow> = tenants()
             .select(COLUMNS)
@@ -108,6 +115,7 @@ impl Tenant {
         row.map(Self::from_row).transpose()
     }
 
+    /// The tenant with this id, or `Err(UnknownTenant)`.
     pub async fn find_or_fail(id: &TenantId) -> Result<Self> {
         Self::find(id).await?.ok_or_else(|| Error::UnknownTenant(id.clone()))
     }
@@ -141,6 +149,7 @@ impl Tenant {
         names.iter().map(|name| Domain::parse(name)).collect()
     }
 
+    /// The first domain of [`Tenant::domains`], or `None` when the tenant has no domains.
     pub async fn primary_domain(&self) -> Result<Option<Domain>> {
         Ok(self.domains().await?.into_iter().next())
     }
@@ -164,14 +173,18 @@ impl Tenant {
             })
             .await;
 
-        inserted.map_err(|error| match db::is_unique_violation(&error) {
-            true => Error::DomainTaken(domain.clone()),
-            false => error.into(),
+        inserted.map_err(|error| {
+            if db::is_unique_violation(&error) {
+                Error::DomainTaken(domain.clone())
+            } else {
+                error.into()
+            }
         })?;
         crate::resolver::forget(domain);
         Ok(())
     }
 
+    /// Removes a domain of this tenant. A domain of a different tenant stays.
     pub async fn remove_domain(&self, domain: &Domain) -> Result<()> {
         domains()
             .filter(col("domain").eq(domain.as_str()) & col("tenant_id").eq(self.id.as_str()))
@@ -220,6 +233,26 @@ impl Tenant {
         match Self::find(id).await? {
             Some(_) => Err(Error::TenantExists(id.clone())),
             None => Err(Error::DatabaseTaken(database_name)),
+        }
+    }
+
+    /// Claims a `failed` tenant for another provisioning attempt: it becomes `pending` with the new
+    /// name and data. Of concurrent claims, only one succeeds; the others get `TenantExists`, so
+    /// they can't roll back the winner's database.
+    pub(crate) async fn claim_retry(id: &TenantId, name: &str, data: &Value) -> Result<Self> {
+        let claimed = tenants()
+            .filter(col("id").eq(id.as_str()) & col("status").eq(TenantStatus::Failed.as_str()))
+            .update(values! {
+                name: name,
+                data: data.clone(),
+                status: TenantStatus::Pending.as_str(),
+                updated_at: Timestamp::now(),
+            })
+            .await?;
+
+        match claimed {
+            0 => Err(Error::TenantExists(id.clone())),
+            _ => Self::find_or_fail(id).await,
         }
     }
 

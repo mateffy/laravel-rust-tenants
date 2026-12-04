@@ -1,5 +1,6 @@
 use laravel::config::Section;
 
+/// The `TENANCY_*` settings. `TenancyServiceProvider` reads them from the environment.
 #[derive(Debug, Clone, Section)]
 pub struct TenancyConfig {
     /// The connection that holds `tenants` and `tenant_domains`.

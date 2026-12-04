@@ -1,1 +1,7 @@
+# `cargo fmt` settings. Only stable options, so formatting is the same on every toolchain.
+edition = "2024"
+style_edition = "2024"
 max_width = 120
+newline_style = "Unix"
+use_field_init_shorthand = true
+use_try_shorthand = true

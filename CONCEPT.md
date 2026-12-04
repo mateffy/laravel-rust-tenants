@@ -83,7 +83,7 @@ The provider refuses to boot when:
 
 ## 7. Testing approach
 
-Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRIVER` selects SQLite (default), Postgres, or MySQL, and the same tests run on each. CI runs them on all three plus MariaDB, and fails below 100 % line coverage (`scripts/coverage.sh` merges the three runs). The README section "Tested to break" lists the attacks and the bugs they found.
+Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRIVER` selects SQLite (default), Postgres, or MySQL, and the same tests run on each. CI runs them on all three plus MariaDB, and fails below 100 % line coverage (`scripts/coverage.sh` merges the three runs). The README section "Tested to break" lists the attacks.
 
 | File | Attacks |
 |---|---|
@@ -96,7 +96,7 @@ Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRI
 
 ## 8. Prototype status (2026-12-04)
 
-**Built and tested** on SQLite, Postgres 17, MySQL 8.4, and MariaDB 11: 101 tests (20 unit, 81 integration) pass on each, line coverage is 100 % across the three main drivers, clippy is clean, and a full run leaves no tenant databases behind.
+**Built and tested** on SQLite, Postgres 17, MySQL 8.4, and MariaDB 11: 117 tests (20 unit, 97 integration) pass on each, line coverage is 100 % across the three main drivers, clippy is clean, and a full run leaves no tenant databases behind.
 
 **Learned while building:**
 
@@ -107,7 +107,7 @@ Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRI
 - **Database-agnostic by default.** The registry uses the query builder, and the central tables use the schema builder, so only `database.rs` knows the database. Its `Adapter` is a closed enum, not a trait: three built-in adapters cover Laravel Rust's drivers. A trait can come when an app needs its own adapter.
 - **Adapters differ only in DDL.** Postgres copies with `TEMPLATE`. MySQL copies table by table in one session with foreign key checks off. SQLite uses `VACUUM INTO`. Ending sessions before a drop is `pg_terminate_backend` or `KILL`.
 - **Driver-specific SQL in tests broke MySQL first.** Tests now use the query builder too, so they show what apps must do: no raw `$1` placeholders.
-- **Attacking found what reviewing missed.** Writing a test per attack found ten bugs, among them two that could drop another tenant's or the central database, a session replay across tenants, and a spawn path where the tenant and the database disagreed. The README lists all ten.
+- **Attacking found what reviewing missed.** Writing a test per attack found ten bugs, among them two that could drop another tenant's or the central database, a session replay across tenants, and a spawn path where the tenant and the database disagreed.
 - **Rollback must only undo its own work.** Provisioning drops a database only after proving it didn't exist before, and the registry's unique `database_name` makes that proof hold across tenants.
 
 **Upstream asks for Laravel Rust:**

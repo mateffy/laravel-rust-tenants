@@ -20,6 +20,7 @@ use laravel::queue::{Next, middleware};
 
 use crate::{Tenant, TenantId, run};
 
+/// Runs the job as `tenant`. The job fails if the tenant does not exist or is not ready.
 #[middleware]
 pub async fn scoped(next: Next, tenant: TenantId) -> laravel::Result<()> {
     let tenant = Tenant::find_or_fail(&tenant).await?;

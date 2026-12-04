@@ -6,7 +6,7 @@
 //! | `postgres` | `postgres://postgres@127.0.0.1:5432` | `TENANCY_TEST_POSTGRES` |
 //! | `mysql` | `mysql://root:secret@127.0.0.1:33306` | `TENANCY_TEST_MYSQL` |
 
-#![allow(dead_code)]
+#![allow(dead_code, reason = "each test crate uses a different subset of these helpers")]
 
 use std::sync::atomic::{AtomicU32, Ordering};
 
@@ -18,16 +18,16 @@ use laravel_database::db::migrations::Migrator;
 use tenancy::provision::{self, NewTenant};
 use tenancy::{Domain, NO_TENANT, TenancyServiceProvider, Tenant, TenantId};
 
-pub const CENTRAL_DATABASE: &str = "tenancy_test_central";
+pub(crate) const CENTRAL_DATABASE: &str = "tenancy_test_central";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TestDriver {
+pub(crate) enum TestDriver {
     Postgres,
     MySql,
     Sqlite,
 }
 
-pub fn driver() -> TestDriver {
+pub(crate) fn driver() -> TestDriver {
     match std::env::var("TENANCY_TEST_DRIVER").as_deref() {
         Ok("postgres") => TestDriver::Postgres,
         Ok("mysql") => TestDriver::MySql,
@@ -37,12 +37,12 @@ pub fn driver() -> TestDriver {
 }
 
 /// The directory for SQLite files. Each test process gets its own.
-pub fn sqlite_directory() -> String {
+pub(crate) fn sqlite_directory() -> String {
     format!("{}/laravel-tenants/{}", env!("CARGO_TARGET_TMPDIR"), std::process::id())
 }
 
 /// `TENANCY_DATABASE_SERVER` for the selected driver.
-pub fn server() -> String {
+pub(crate) fn server() -> String {
     match driver() {
         TestDriver::Postgres => {
             std::env::var("TENANCY_TEST_POSTGRES").unwrap_or_else(|_| "postgres://postgres@127.0.0.1:5432".to_owned())
@@ -72,16 +72,16 @@ fn maintenance_url() -> Option<String> {
     }
 }
 
-pub fn tenant_migrations() -> Migrations {
+pub(crate) fn tenant_migrations() -> Migrations {
     laravel::db::migrations!("tests/tenant_migrations")
 }
 
-pub fn configure() -> ApplicationBuilder {
+pub(crate) fn configure() -> ApplicationBuilder {
     configure_with_migrations(tenant_migrations())
 }
 
 /// The test application, with `migrations` as the tenant migrations.
-pub fn configure_with_migrations(migrations: Migrations) -> ApplicationBuilder {
+pub(crate) fn configure_with_migrations(migrations: Migrations) -> ApplicationBuilder {
     if driver() == TestDriver::Sqlite {
         std::fs::create_dir_all(sqlite_directory()).unwrap();
     }
@@ -102,7 +102,7 @@ pub fn configure_with_migrations(migrations: Migrations) -> ApplicationBuilder {
         ])
         .with_config(|config, _| {
             let database = config.section_mut::<Database>();
-            database.default = NO_TENANT.to_owned();
+            NO_TENANT.clone_into(&mut database.default);
             database.add_connection("central", ConnectionConfig::new(central_url()));
             if let Some(url) = maintenance_url() {
                 database.add_connection("maintenance", ConnectionConfig::new(url));
@@ -113,12 +113,12 @@ pub fn configure_with_migrations(migrations: Migrations) -> ApplicationBuilder {
         })
 }
 
-pub fn create() -> Application {
+pub(crate) fn create() -> Application {
     configure().create()
 }
 
 /// Creates and migrates the central test database once per test process.
-pub async fn setup_central() {
+pub(crate) async fn setup_central() {
     static READY: tokio::sync::Mutex<bool> = tokio::sync::Mutex::const_new(false);
     let mut ready = READY.lock().await;
     if *ready {
@@ -213,7 +213,7 @@ async fn install_rejecting_triggers() {
 }
 
 /// A unique tenant id, so tests can run in parallel against one central database.
-pub fn unique_id(label: &str) -> TenantId {
+pub(crate) fn unique_id(label: &str) -> TenantId {
     static COUNTER: AtomicU32 = AtomicU32::new(0);
     let n = COUNTER.fetch_add(1, Ordering::Relaxed);
     let nanos = std::time::SystemTime::now()
@@ -224,7 +224,7 @@ pub fn unique_id(label: &str) -> TenantId {
 }
 
 /// Provisions a tenant with one domain, `<id>.test`.
-pub async fn tenant(label: &str) -> Tenant {
+pub(crate) async fn tenant(label: &str) -> Tenant {
     let id = unique_id(label);
     let domain = Domain::parse(&format!("{id}.test")).unwrap();
     provision::create(NewTenant::new(id, label).domain(domain))
@@ -232,34 +232,34 @@ pub async fn tenant(label: &str) -> Tenant {
         .unwrap()
 }
 
-pub async fn cleanup(tenants: impl IntoIterator<Item = Tenant>) {
+pub(crate) async fn cleanup(tenants: impl IntoIterator<Item = Tenant>) {
     for tenant in tenants {
         provision::delete(tenant).await.unwrap();
     }
 }
 
 /// Provisions a tenant without domains.
-pub async fn bare_tenant(label: &str) -> Tenant {
+pub(crate) async fn bare_tenant(label: &str) -> Tenant {
     provision::create(NewTenant::new(unique_id(label), label))
         .await
         .unwrap()
 }
 
-pub async fn insert_note(body: &str) -> laravel::Result<()> {
+pub(crate) async fn insert_note(body: &str) -> laravel::Result<()> {
     db::table("notes").insert(db::values! { body: body }).await?;
     Ok(())
 }
 
-pub async fn note_count() -> laravel::Result<i64> {
-    Ok(db::table("notes").count().await? as i64)
+pub(crate) async fn note_count() -> laravel::Result<i64> {
+    Ok(db::table("notes").count().await?.cast_signed())
 }
 
-pub async fn notes() -> laravel::Result<Vec<String>> {
+pub(crate) async fn notes() -> laravel::Result<Vec<String>> {
     db::table("notes").order_by("id").pluck("body").await
 }
 
 /// Writes a row to the central `tenants` table directly, as a broken or tampered registry would.
-pub async fn insert_tenant_row(id: &str, status: &str, database_name: &str) {
+pub(crate) async fn insert_tenant_row(id: &str, status: &str, database_name: &str) {
     db::table("tenants")
         .connection("central")
         .insert(db::values! {
@@ -275,7 +275,7 @@ pub async fn insert_tenant_row(id: &str, status: &str, database_name: &str) {
         .unwrap();
 }
 
-pub async fn delete_tenant_row(id: &str) {
+pub(crate) async fn delete_tenant_row(id: &str) {
     use laravel::db::col;
     db::table("tenant_domains")
         .connection("central")
@@ -293,7 +293,7 @@ pub async fn delete_tenant_row(id: &str) {
 
 /// The name of the database that the default connection uses. For SQLite, the file name
 /// without its extension.
-pub async fn current_database() -> laravel::Result<String> {
+pub(crate) async fn current_database() -> laravel::Result<String> {
     let connection = db::default_connection()?;
     let name: Option<String> = match connection.driver() {
         Driver::Postgres => connection.query("SELECT current_database()").scalar().await?,

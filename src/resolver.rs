@@ -9,7 +9,15 @@ use crate::{Domain, Result, Tenant, TenantId};
 
 type Entry = (Option<TenantId>, Instant);
 
-static CACHE: LazyLock<Mutex<HashMap<Domain, Entry>>> = LazyLock::new(Default::default);
+/// The cached hosts, and how many times an entry was forgotten. A lookup that overlaps a
+/// `forget` may have read the registry before the change, so it doesn't cache its answer.
+#[derive(Default)]
+struct Cache {
+    entries: HashMap<Domain, Entry>,
+    forgotten: u64,
+}
+
+static CACHE: LazyLock<Mutex<Cache>> = LazyLock::new(Default::default);
 
 pub(crate) enum Resolution {
     Tenant(Tenant, Domain),
@@ -31,30 +39,34 @@ pub(crate) async fn resolve(host: &str) -> Result<Resolution> {
         return Ok(Resolution::Unknown);
     };
 
-    Ok(match Tenant::find(&id).await? {
-        Some(tenant) => Resolution::Tenant(tenant, domain),
-        None => {
-            forget(&domain);
-            Resolution::Unknown
-        }
-    })
+    let Some(tenant) = Tenant::find(&id).await? else {
+        forget(&domain);
+        return Ok(Resolution::Unknown);
+    };
+    Ok(Resolution::Tenant(tenant, domain))
 }
 
 async fn tenant_id(domain: &Domain, ttl: Duration) -> Result<Option<TenantId>> {
-    if let Some((id, at)) = CACHE.lock().expect("resolver cache").get(domain).cloned()
-        && at.elapsed() < ttl
-    {
-        return Ok(id);
-    }
+    let forgotten = {
+        let cache = CACHE.lock().expect("resolver cache");
+        if let Some((id, at)) = cache.entries.get(domain).cloned()
+            && at.elapsed() < ttl
+        {
+            return Ok(id);
+        }
+        cache.forgotten
+    };
 
     let id = Tenant::id_for_domain(domain).await?;
-    CACHE
-        .lock()
-        .expect("resolver cache")
-        .insert(domain.clone(), (id.clone(), Instant::now()));
+    let mut cache = CACHE.lock().expect("resolver cache");
+    if cache.forgotten == forgotten {
+        cache.entries.insert(domain.clone(), (id.clone(), Instant::now()));
+    }
     Ok(id)
 }
 
 pub(crate) fn forget(domain: &Domain) {
-    CACHE.lock().expect("resolver cache").remove(domain);
+    let mut cache = CACHE.lock().expect("resolver cache");
+    cache.entries.remove(domain);
+    cache.forgotten += 1;
 }

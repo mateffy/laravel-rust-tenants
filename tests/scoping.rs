@@ -3,7 +3,7 @@
 
 // Several tests return a future or task handle out of a scope on purpose, to see which tenant it
 // runs as later.
-#![allow(clippy::async_yields_async)]
+#![allow(clippy::async_yields_async, reason = "the future or handle is the value under test")]
 
 mod common;
 
@@ -23,6 +23,10 @@ async fn whoami() -> Option<(String, String)> {
     Some((context.id().to_string(), current_database().await.unwrap()))
 }
 
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "compared with `whoami`, which returns an `Option`"
+)]
 fn me(tenant: &Tenant) -> Option<(String, String)> {
     Some((tenant.id.to_string(), tenant.database_name()))
 }
@@ -269,7 +273,7 @@ async fn a_cancelled_scope_leaves_nothing_behind(_app: Application) {
         // A `select!` that drops the losing tenant's scope mid-flight.
         tokio::select! {
             _ = run(&a, std::future::pending::<()>()) => unreachable!(),
-            _ = tokio::task::yield_now() => {}
+            () = tokio::task::yield_now() => {}
         }
         assert_eq!(whoami().await, me(&b));
     })
@@ -330,6 +334,7 @@ async fn a_future_runs_as_the_scope_that_polls_it_not_the_one_that_built_it(_app
 }
 
 #[laravel::test(app = common::create)]
+#[expect(clippy::disallowed_methods, reason = "shows that `tokio::spawn` loses the tenant")]
 async fn spawn_keeps_the_tenant_and_other_spawns_fail_closed(_app: Application) {
     setup_central().await;
     let acme = tenant("acme").await;
@@ -538,4 +543,81 @@ async fn urls_fail_without_a_tenant_or_a_domain(_app: Application) {
     );
 
     cleanup([lonely]).await;
+}
+
+#[laravel::test(app = common::create)]
+async fn a_query_or_cursor_built_in_a_scope_stays_on_that_tenants_database(_app: Application) {
+    use futures::TryStreamExt;
+
+    setup_central().await;
+    let (a, b) = (tenant("a").await, tenant("b").await);
+    for note in ["a1", "a2", "a3"] {
+        run(&a, insert_note(note)).await.unwrap().unwrap();
+    }
+    run(&b, insert_note("b1")).await.unwrap().unwrap();
+
+    // Builder futures and cursors resolve their connection when they are built, not when they
+    // are polled: polled in b, or after the scope ended, they still read a, never a mix.
+    let count = run(&a, async { db::table("notes").count() }).await.unwrap();
+    assert_eq!(run(&b, count).await.unwrap().unwrap(), 3);
+    let count = run(&a, async { db::table("notes").count() }).await.unwrap();
+    assert_eq!(count.await.unwrap(), 3);
+
+    let mut cursor = run(&a, async {
+        db::table("notes").select(["body"]).order_by("id").cursor::<(String,)>()
+    })
+    .await
+    .unwrap();
+    let first = run(&a, cursor.try_next()).await.unwrap().unwrap();
+    let rest: Vec<(String,)> = run(&b, cursor.try_collect()).await.unwrap().unwrap();
+    assert_eq!(first, Some(("a1".to_owned(),)));
+    assert_eq!(rest, vec![("a2".to_owned(),), ("a3".to_owned(),)]);
+
+    // Built outside any scope, the same query fails, also when it's polled inside one.
+    let unscoped = db::table("notes").count();
+    assert!(run(&a, unscoped).await.unwrap().is_err());
+    let unscoped = db::table("notes").cursor::<(String,)>();
+    assert!(run(&a, unscoped.try_collect::<Vec<_>>()).await.unwrap().is_err());
+
+    cleanup([a, b]).await;
+}
+
+fn app_with_one_connection_per_tenant() -> Application {
+    common::configure().with_env("TENANCY_POOL_SIZE", "1").create()
+}
+
+#[laravel::test(app = app_with_one_connection_per_tenant)]
+async fn a_pool_of_one_connection_queues_work_but_never_crosses_tenants(_app: Application) {
+    setup_central().await;
+    let (a, b) = (bare_tenant("one-a").await, bare_tenant("one-b").await);
+
+    let tasks = (0..40).map(|i| {
+        let tenant = if i % 2 == 0 { a.clone() } else { b.clone() };
+        spawn(async move {
+            run(&tenant, async {
+                db::default_connection()?
+                    .transaction(async |tx| {
+                        tx.query("INSERT INTO notes (body) VALUES ('queued')")
+                            .statement()
+                            .await?;
+                        tokio::task::yield_now().await;
+                        Ok(())
+                    })
+                    .await?;
+                Ok::<_, laravel::Error>(whoami().await == me(&tenant))
+            })
+            .await
+        })
+    });
+
+    let results = tokio::time::timeout(Duration::from_secs(20), futures::future::join_all(tasks))
+        .await
+        .expect("one connection per tenant must not deadlock");
+    for result in results {
+        assert!(result.unwrap().unwrap().unwrap());
+    }
+    for tenant in [&a, &b] {
+        assert_eq!(run(tenant, note_count()).await.unwrap().unwrap(), 20);
+    }
+    cleanup([a, b]).await;
 }

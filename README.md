@@ -31,12 +31,13 @@ Invoice::query().get().await           // Err: no tenant, the default connection
 11. [Creating and deleting tenants](#creating-and-deleting-tenants)
 12. [Commands](#commands)
 13. [Testing your app](#testing-your-app)
-14. [Rules of thumb](#rules-of-thumb)
-15. [API reference](#api-reference)
-16. [Tested to break](#tested-to-break)
-17. [Limitations](#limitations)
-18. [Why one database per tenant](#why-one-database-per-tenant)
-19. [Inspiration](#inspiration)
+14. [Development](#development)
+15. [Rules of thumb](#rules-of-thumb)
+16. [API reference](#api-reference)
+17. [Tested to break](#tested-to-break)
+18. [Limitations](#limitations)
+19. [Why one database per tenant](#why-one-database-per-tenant)
+20. [Inspiration](#inspiration)
 
 ---
 
@@ -697,6 +698,45 @@ The tests create `tenancy_test_central` and one database for each test tenant. T
 
 ---
 
+## Development
+
+The crate uses these tools. CI runs all of them, and `scripts/check.sh` runs them on your computer:
+
+| Tool | Does | Config |
+|---|---|---|
+| `rustfmt` | Formats the Rust code | `rustfmt.toml` |
+| `clippy` | Lints the code: `pedantic`, plus some restriction lints. Warnings fail CI. | `[lints]` in `Cargo.toml`, `clippy.toml` |
+| `rustc` lints | Requires docs on public items. Forbids `unsafe`. | `[lints]` in `Cargo.toml` |
+| `rustdoc` | Builds the API docs. Broken links fail CI. | none |
+| `taplo` | Formats the TOML files | `.taplo.toml` |
+| `typos` | Finds spelling errors in code and docs | `_typos.toml` |
+| `cargo-machete` | Finds unused dependencies | `[package.metadata.cargo-machete]` in `Cargo.toml` |
+| `cargo-deny` | Finds dependencies with known vulnerabilities, yanked versions, or licenses that are not permitted | `deny.toml` |
+| `cargo-llvm-cov` | Measures test coverage on each database | `scripts/coverage.sh` |
+
+`rust-toolchain.toml` pins the Rust version for development and CI. `rust-version` in `Cargo.toml` gives the minimum version for users, and CI builds with that version too. `clippy.toml` also forbids `tokio::spawn` in this crate. Refer to [Background tasks](#background-tasks).
+
+To set up your computer:
+
+1. Install Rust with [rustup](https://rustup.rs). rustup reads `rust-toolchain.toml` and installs the correct version.
+2. Install the other tools:
+
+   ```bash
+   cargo install --locked cargo-deny cargo-machete cargo-llvm-cov taplo-cli typos-cli
+   ```
+
+3. Run the checks:
+
+   ```bash
+   scripts/check.sh        # formats, lints, docs, spelling, and dependencies
+   cargo test              # the tests on SQLite
+   scripts/coverage.sh     # the tests on each database, with coverage
+   ```
+
+To fix the format, run `cargo fmt` and `taplo fmt`.
+
+---
+
 ## Rules of thumb
 
 1. **Tenant code never names a database.** It uses models or `db::default_connection()`. Only central code names `"central"`.
@@ -749,7 +789,7 @@ A tenancy bug does not crash. It shows the data of one customer to a different c
 
 These rules apply to each test:
 
-- The tests use real databases, not mocks. 101 tests run on each database: 20 unit tests and 81 integration tests. CI also runs them on MariaDB.
+- The tests use real databases, not mocks. 117 tests run on each database: 20 unit tests and 97 integration tests. CI also runs them on MariaDB.
 - Each line of the crate runs in a minimum of one test. CI fails below 100 % line coverage.
 - Coverage alone is not the goal. Each test asserts the result: which tenant, which database, and which rows. A line that runs without an assertion is not verified.
 - Each test asserts the safe result, not only "no error". A refused request must also leave no rows, no domains, and no databases behind.
@@ -773,6 +813,9 @@ The HTTP tests (`tests/identification.rs`) send requests through the full middle
 | A handler that panics | The next request has no tenant |
 | 60 concurrent requests for 4 tenants on one thread, and 80 on 8 threads | Each response comes from its own tenant |
 | A central request after a tenant request | No tenant in the scope or in the log context |
+| A handler that empties the session (`flush`, `invalidate`), or a session with a tampered binding | The session stays bound to its tenant. A tampered binding gets 403. |
+| A domain that moves to a different tenant while concurrent lookups run | The resolver never caches the old answer |
+| A 403, 404, or 503 response | It does not contain the id or database name of a different tenant |
 
 ### Multi-threading and async
 
@@ -785,13 +828,16 @@ The scope tests (`tests/scoping.rs` and `tests/threads.rs`) attack the task-loca
 | A scope that a timeout or `select!` cancels | Nothing stays behind |
 | A panic in a scope, also in a nested scope | The outer scope comes back |
 | `run` in `run`, and `central` in `run` | Each scope ends with its future, and the outer scope comes back |
-| A future that a scope for tenant A creates but does not poll | Outside a scope, it fails. In the scope of tenant B, it reads tenant B. |
+| An `async fn` future that a scope for tenant A creates but does not poll | Outside a scope, it fails. In the scope of tenant B, it reads tenant B. |
+| A query or cursor that the query builder creates in the scope of tenant A | It reads tenant A, also when it is polled in a different scope. It never mixes two databases. |
 | `laravel::task::spawn` and `spawn_blocking` | They keep the tenant |
 | `tokio::spawn` | No tenant |
 | A spawned task that runs after its scope ends | It keeps its own tenant |
 | A task that holds a connection when its tenant is deleted | No tenant |
 | A transaction of tenant A that calls `run` for tenant B, then rolls back | The write of tenant B stays. It is not part of the transaction of tenant A. |
 | `central` in an open transaction | The transaction continues after `central` |
+| `for_each_tenant`, called from the scope of tenant B | The work for each tenant runs fully in the scope of that tenant |
+| 40 concurrent transactions with `TENANCY_POOL_SIZE=1` | No deadlock, and no crossed tenants |
 
 ### Provisioning and the registry
 
@@ -810,22 +856,11 @@ The provisioning tests (`tests/provisioning.rs`, `tests/operations.rs`, and `tes
 | `delete` while a transaction of the tenant is open | The sessions end, and the database is dropped |
 | A tenant that is deleted, then created again | An empty database. The old `Tenant` value reaches no database. |
 | Cache keys such as `-b:token` from tenant `a`, against tenant `a-b` | No access |
+| Concurrent retries of a failed tenant | 1 retry wins. The others cannot roll back its database. |
+| `delete` with an old `Tenant` value | The registry decides. A database that a different tenant owns stays. |
+| A tenant that is listed two times in `tenants:migrate` | 1 migration run |
+| Unicode names and 512 KB of JSON data | Stored and read back exactly |
 | Each setting that lets a query follow the tenant scope | The application does not boot |
-
-### Bugs that the tests found
-
-The work on these tests found ten bugs. Each bug now has a test:
-
-1. The ids `a-b` and `a_b` used the same database.
-2. When provisioning found a database with the new name, the rollback dropped that database. With the id `central`, it dropped the central database.
-3. `delete` on a failed tenant dropped the database that provisioning refused to adopt.
-4. `laravel::task::spawn` kept the database of the tenant but lost the tenant. Thus `current()` and the database did not agree.
-5. A session of tenant A was valid on the host of tenant B.
-6. `tenancy::url::to("https://example.com/x")` returned `https://acme.testhttps://example.com/x`. Also, `http://localhost.evil.test` matched the origin `http://localhost`.
-7. The boot check did not examine the cache lock connection or the workflow store.
-8. When a domain was taken, `create` returned an error but left a `ready` tenant with some of its domains.
-9. On MySQL, a copy of a tenant without a database created an empty tenant.
-10. `Domain::parse` refused `acme.test.:8080` and kept `acme.test:080` as a different domain.
 
 ---
 
@@ -841,6 +876,8 @@ This is a prototype. Not done yet, in planned order (details in [`CONCEPT.md` §
 6. `tenants:run` and per-tenant scheduling. For now, schedule a central task that calls `for_each_tenant`.
 7. A test kit, and cleanup for test tenants when a test panics.
 8. Adopting a database that exists, for example a database from before the migration to this crate. Provisioning refuses this on purpose at this time. It needs an explicit API.
+9. **Old `Tenant` values in `run`.** `run` trusts the `Tenant` value that you give it. Delete `a-b`, then create `a_b`: the two ids give the same database name, so `run` with the old value of `a-b` reaches the database of `a_b`. Load tenants again with `Tenant::find` after a delete. `provision::delete` already reads the registry again.
+10. **Sessions from central hosts.** A session that starts on a central host has no tenant binding. It binds to the first tenant host that it visits. A tenant session also works on central routes. The sign-in of the framework does not carry over, because it checks the password fingerprint, but other session data does.
 
 Framework gaps it works around:
 

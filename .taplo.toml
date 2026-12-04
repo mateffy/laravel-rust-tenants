@@ -1,0 +1,9 @@
+# `taplo fmt`: formatting of TOML files.
+
+[formatting]
+align_comments = false
+array_auto_collapse = true
+array_auto_expand = true
+column_width = 120
+indent_string = "    "
+reorder_keys = false

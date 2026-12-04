@@ -7,6 +7,10 @@ publish = false
 description = "Database-per-tenant multi-tenancy for Laravel Rust"
 readme = "README.md"
 
+[package.metadata.cargo-machete]
+# Imported as `laravel`, which cargo-machete cannot match to the package name.
+ignored = ["laravel-rust"]
+
 [lib]
 # Published as `laravel-tenants`, imported as `tenancy`.
 name = "tenancy"
@@ -29,5 +33,32 @@ futures = "0.3"
 tracing = "0.1"
 
 [dev-dependencies]
-laravel-rust = { version = "0.1", default-features = false, features = ["database-postgres", "database-mysql", "database-sqlite"] }
+laravel-rust = { version = "0.1", default-features = false, features = [
+    "database-postgres",
+    "database-mysql",
+    "database-sqlite",
+] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+rust_2018_idioms = { level = "warn", priority = -1 }
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+# Pedantic lints that add noise without catching bugs here.
+module_name_repetitions = "allow"
+must_use_candidate = "allow"
+missing_errors_doc = "allow"
+# Restriction lints worth having in a library.
+dbg_macro = "warn"
+todo = "warn"
+unimplemented = "warn"
+print_stdout = "warn"
+print_stderr = "warn"
+allow_attributes_without_reason = "warn"

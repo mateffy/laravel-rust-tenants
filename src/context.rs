@@ -24,10 +24,12 @@ pub struct TenantContext {
 }
 
 impl TenantContext {
+    /// The tenant, as the registry held it when the scope started.
     pub fn tenant(&self) -> &Tenant {
         &self.tenant
     }
 
+    /// The id of the tenant.
     pub fn id(&self) -> &TenantId {
         &self.tenant.id
     }
