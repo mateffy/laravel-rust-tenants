@@ -13,7 +13,7 @@ jobs:
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
@@ -51,7 +51,7 @@ jobs:
       TENANCY_TEST_DRIVER: ${{ matrix.driver == 'mariadb' && 'mysql' || matrix.driver }}
       TENANCY_TEST_MYSQL: ${{ matrix.driver == 'mariadb' && 'mariadb://root:secret@127.0.0.1:33306' || 'mysql://root:secret@127.0.0.1:33306' }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v5
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
         with:
