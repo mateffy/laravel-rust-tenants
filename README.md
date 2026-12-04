@@ -39,6 +39,8 @@ Invoice::query().get().await           // Err: no tenant, the default connection
 
 > Status: prototype. The design and the reasoning behind it are in [`CONCEPT.md`](CONCEPT.md).
 
+> This is a third-party library for the [Laravel Rust](https://github.com/laravel/rust-framework) framework. The Laravel team does not make or support it.
+
 ---
 
 ## Contents
