@@ -19,13 +19,8 @@
 <p align="center">
   <a href="https://github.com/mateffy/laravel-rust-tenants/actions/workflows/rust.yml"><img src="https://img.shields.io/github/actions/workflow/status/mateffy/laravel-rust-tenants/rust.yml?branch=main&style=for-the-badge&label=build&labelColor=000000" alt="Build status"></a>
   <a href="https://github.com/mateffy/laravel-rust-tenants/actions/workflows/rust.yml"><img src="https://img.shields.io/badge/coverage-100%25-8ff0a4?style=for-the-badge&labelColor=000000" alt="Line coverage: 100%"></a>
-  <a href="#tested-to-break"><img src="https://img.shields.io/badge/tests-157%20per%20database-ffde59?style=for-the-badge&labelColor=000000" alt="157 tests on each database"></a>
-  <br>
-  <a href="#setup"><img src="https://img.shields.io/badge/crate-laravel--tenants-7fd1ff?style=for-the-badge&labelColor=000000&logo=rust&logoColor=white" alt="Crate: laravel-tenants"></a>
   <a href="Cargo.toml"><img src="https://img.shields.io/badge/version-0.1.0-ff8fc8?style=for-the-badge&labelColor=000000" alt="Version 0.1.0"></a>
   <a href="https://github.com/laravel/rust-framework"><img src="https://img.shields.io/badge/laravel%20rust-0.1-ff2d20?style=for-the-badge&labelColor=000000&logo=laravel&logoColor=white" alt="For Laravel Rust 0.1"></a>
-  <a href="rust-toolchain.toml"><img src="https://img.shields.io/badge/rust-1.99%2B-dea584?style=for-the-badge&labelColor=000000" alt="Rust 1.99 or later"></a>
-  <a href="#databases"><img src="https://img.shields.io/badge/databases-PostgreSQL%20%C2%B7%20MySQL%20%C2%B7%20MariaDB%20%C2%B7%20SQLite-c9b6ff?style=for-the-badge&labelColor=000000" alt="PostgreSQL, MySQL, MariaDB, SQLite"></a>
 </p>
 
 ---
