@@ -1,5 +1,6 @@
+use std::collections::HashMap;
 use std::future::Future;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock, Mutex};
 
 use laravel::db;
 
@@ -8,6 +9,11 @@ use crate::{Domain, Error, NO_TENANT, Result, Tenant, TenantId, database};
 tokio::task_local! {
     static CURRENT: Option<Arc<TenantContext>>;
 }
+
+/// The context of each entered tenant, by connection name. The framework copies the default
+/// connection into the tasks it spawns (`laravel::task::spawn`, `spawn_blocking`), but not this
+/// crate's task-local. This map lets the tenant follow its connection there.
+static BY_CONNECTION: LazyLock<Mutex<HashMap<String, Arc<TenantContext>>>> = LazyLock::new(Default::default);
 
 /// The tenant a scope runs for. Immutable: entering another tenant creates a new, nested scope.
 #[derive(Debug)]
@@ -42,8 +48,22 @@ pub fn current() -> Result<Arc<TenantContext>> {
     try_current().ok_or(Error::NoTenant)
 }
 
+/// The active tenant, or `None`. Inside `run`, `central`, or a request scope, that scope decides.
+/// Elsewhere the default database connection decides, so the tenant and the database never
+/// disagree.
 pub fn try_current() -> Option<Arc<TenantContext>> {
-    CURRENT.try_with(Clone::clone).ok().flatten()
+    CURRENT.try_with(Clone::clone).unwrap_or_else(|_| by_connection())
+}
+
+fn by_connection() -> Option<Arc<TenantContext>> {
+    laravel::context::Context::current()?;
+    let name = db::manager().default_connection_name();
+    BY_CONNECTION.lock().expect("tenant contexts").get(&name).cloned()
+}
+
+/// Forgets the tenant of a connection that is removed.
+pub(crate) fn forget(connection: &str) {
+    BY_CONNECTION.lock().expect("tenant contexts").remove(connection);
 }
 
 /// Runs `future` as `tenant`: tenant helpers see it, and every query on the default connection,
@@ -76,12 +96,19 @@ where
 pub(crate) fn enter(tenant: &Tenant, domain: Option<Domain>) -> Result<Arc<TenantContext>> {
     tenant.ensure_ready()?;
     let connection = database::register(tenant)?;
+    let context = |domain| {
+        Arc::new(TenantContext {
+            tenant: tenant.clone(),
+            connection: connection.clone(),
+            domain,
+        })
+    };
+    BY_CONNECTION
+        .lock()
+        .expect("tenant contexts")
+        .insert(connection.clone(), context(None));
 
-    Ok(Arc::new(TenantContext {
-        tenant: tenant.clone(),
-        connection,
-        domain,
-    }))
+    Ok(context(domain))
 }
 
 pub(crate) fn scope<F: Future>(context: Option<Arc<TenantContext>>, future: F) -> impl Future<Output = F::Output> {

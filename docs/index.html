@@ -101,6 +101,7 @@
   pre .f { color: var(--blue); }
   pre .ok { color: var(--ink); background: var(--green); padding: 0 4px; }
   pre .no { color: var(--ink); background: var(--red); padding: 0 4px; }
+  pre .mid { color: var(--ink); background: var(--yellow); padding: 0 4px; }
 
   /* sections */
   section { padding: 64px 0; }
@@ -127,6 +128,11 @@
   td:first-child { font-weight: 700; width: 22%; }
   td:nth-child(2) { width: 39%; border-right: var(--line); border-left: var(--line); }
   td:nth-child(3) { background: #fffbe0; }
+  h3.sub { margin: 48px 0 16px; font-size: 24px; }
+  .attacks table { min-width: 0; }
+  .attacks td:first-child { font-weight: 400; width: 64%; }
+  .attacks td:nth-child(2) { font-weight: 700; border-right: 0; background: #effbea; }
+  #tested .facts { margin-top: 4px; font-size: 17px; }
 
   .features { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 24px; }
   .feature { min-width: 0; border: var(--line); box-shadow: var(--shadow); padding: 24px; display: flex; flex-direction: column; gap: 14px; }
@@ -232,6 +238,7 @@
     <div class="nav-links">
       <a class="opt" href="#build">Features</a>
       <a class="opt" href="#how">Safety</a>
+      <a class="opt" href="#tested">Tests</a>
       <a href="#install">Install</a>
       <a href="#docs">Docs</a>
       <a href="https://github.com/mateffy/laravel-rust-tenants">GitHub</a>
@@ -257,18 +264,26 @@
       </div>
     <div class="window">
       <div class="window-bar"><span></span><span></span><span></span><b>example.rs</b></div>
-<pre><span class="c">// Request to acme.example.com</span>
-<span class="k">async fn</span> <span class="f">index</span>() -&gt; laravel::Result&lt;Json&gt; {
-    Property::<span class="f">query</span>().<span class="f">get</span>().<span class="k">await</span>  <span class="ok">tenant_acme</span>
+<pre><span class="c">// routes/web.rs: each route in the group runs as a tenant</span>
+route.<span class="f">middleware</span>(require_tenant).<span class="f">group</span>(|route| {
+    route.<span class="f">get</span>(<span class="s">"/properties"</span>, index);
+});
+
+<span class="c">// No tenant parameter, no connection name</span>
+<span class="k">async fn</span> <span class="f">index</span>() -&gt; laravel::Result&lt;Json&lt;Vec&lt;Property&gt;&gt;&gt; {
+    Ok(Json(Property::<span class="f">query</span>().<span class="f">get</span>().<span class="k">await</span>?))
 }
 
-<span class="c">// No tenant scope</span>
-Property::<span class="f">query</span>().<span class="f">get</span>().<span class="k">await</span>      <span class="no">Err(NoTenant)</span>
+<span class="c">// The host selects the database</span>
+GET acme.example.com/properties    <span class="ok">tenant_acme</span>
+GET globex.example.com/properties  <span class="ok">tenant_globex</span>
+GET example.com/properties         <span class="no">404</span>
 
-<span class="c">// Explicit tenant scope</span>
-tenancy::<span class="f">run</span>(&amp;beos, <span class="k">async</span> {
-    Property::<span class="f">query</span>().<span class="f">get</span>().<span class="k">await</span>  <span class="ok">tenant_beos</span>
-}).<span class="k">await</span>?;</pre>
+<span class="c">// Central code has no tenant</span>
+tenancy::<span class="f">central</span>(<span class="k">async</span> {
+    Tenant::<span class="f">all</span>().<span class="k">await</span>?;            <span class="mid">central</span>
+    Property::<span class="f">query</span>().<span class="f">get</span>().<span class="k">await</span>   <span class="no">Err(NoTenant)</span>
+}).<span class="k">await</span>;</pre>
     </div>
     </div>
   </header>
@@ -286,7 +301,7 @@ tenancy::<span class="f">run</span>(&amp;beos, <span class="k">async</span> {
         <div class="hosts mono">
           <div><span>acme.yourapp.com</span><b>acme</b></div>
           <div><span>app.acme.de</span><b>acme</b></div>
-          <div><span>beos.yourapp.com</span><b>beos</b></div>
+          <div><span>globex.yourapp.com</span><b>globex</b></div>
           <div><span>yourapp.com</span><b class="central">central</b></div>
         </div>
       </article>
@@ -331,7 +346,7 @@ tenancy::<span class="f">run</span>(&amp;beos, <span class="k">async</span> {
         <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div>
 <pre>$ laravel tenants:migrate
 acme: 2 migration(s) ran
-beos: nothing to migrate</pre></div>
+globex: nothing to migrate</pre></div>
       </article>
 
       <article class="feature f-green">
@@ -376,7 +391,7 @@ beos: nothing to migrate</pre></div>
       <div class="card rule">
         <div class="num">04</div>
         <h3>An incorrect config stops the boot</h3>
-        <p>If the session, queue, or cache can write to a tenant database, the application does not boot. The error gives each problem.</p>
+        <p>If the session, queue, cache, or workflows can write to a tenant database, the application does not boot. The error gives each problem.</p>
       </div>
     </div>
   </div>
@@ -509,7 +524,7 @@ database.<span class="f">add_connection</span>(<span class="s">"central"</span>,
               </tbody>
             </table>
           </div>
-          <p>The session, cache, and queue of the framework must use the central connection. If they do not, the application does not boot.</p>
+          <p>The session, cache, queue, and workflows of the framework must use the central connection. If they do not, the application does not boot.</p>
 <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>.env</b></div><pre class="hl-sh"># postgres://, mysql://, mariadb://, or sqlite://storage/tenants
 TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432
 TENANCY_CENTRAL_DOMAINS=yourapp.com,admin.yourapp.com
@@ -519,7 +534,8 @@ SESSION_CONNECTION=central
 DB_CACHE_CONNECTION=central
 DB_CACHE_LOCK_CONNECTION=central
 DB_QUEUE_CONNECTION=central
-DB_QUEUE_FAILED_CONNECTION=central</pre></div>
+DB_QUEUE_FAILED_CONNECTION=central
+DB_WORKFLOW_CONNECTION=central</pre></div>
         </article>
 
         <article class="doc" id="d-databases">
@@ -544,12 +560,13 @@ laravel-tenants = { git = "https://github.com/mateffy/laravel-rust-tenants", def
               <tbody>
                 <tr><td>Create</td><td><code>CREATE DATABASE</code></td><td><code>CREATE DATABASE</code></td><td>Creates an empty file</td></tr>
                 <tr><td>Copy</td><td><code>TEMPLATE</code></td><td>Copies each table and its rows</td><td><code>VACUUM INTO</code></td></tr>
-                <tr><td>Delete</td><td>Stops the sessions, then <code>DROP DATABASE</code></td><td>Stops the sessions, then <code>DROP DATABASE</code></td><td>Deletes the file</td></tr>
+                <tr><td>Delete</td><td><code>DROP DATABASE … WITH (FORCE)</code> (PostgreSQL 13 or later)</td><td>Stops the sessions, then <code>DROP DATABASE</code></td><td>Deletes the file</td></tr>
               </tbody>
             </table>
           </div>
           <ul class="facts">
-            <li>On MySQL, a copy does not include views, triggers, or stored routines.</li>
+            <li>On MySQL, a copy does not include views, triggers, stored routines, or foreign keys.</li>
+            <li>A copy of a tenant that has no database fails on all adapters.</li>
             <li>The central database can use a different database from the tenants.</li>
             <li>The database user must have permission to create and delete databases. SQLite needs write access to the directory.</li>
           </ul>
@@ -584,7 +601,10 @@ route.middleware(optional_tenant).group(|route| {
 });</pre></div>
           <ul class="facts">
             <li>The crate compares the full host. <code>xacme.yourapp.com</code> does not match <code>acme.yourapp.com</code>.</li>
-            <li>The crate ignores the letter case and the ports 80 and 443. It compares all other ports.</li>
+            <li>The crate ignores the letter case, one trailing dot, and the ports 80 and 443. It compares all other ports.</li>
+            <li>IPv4 addresses work as domains, with or without a port. IPv6 addresses do not.</li>
+            <li>The crate reads only the <code>Host</code> header. It ignores <code>X-Forwarded-Host</code> and <code>Forwarded</code>, unless you trust the proxy.</li>
+            <li>The middleware binds each session to its tenant. If a request sends the session of tenant A to the host of tenant B, the response is 403.</li>
             <li>If the tenant is not ready, the response is 503.</li>
             <li>The middleware adds <code>tenant=&lt;id&gt;</code> to the log context of the request.</li>
           </ul>
@@ -718,12 +738,22 @@ let key = tenancy::cache::key("stats")?;   // "tenant:acme:stats"</pre></div>
 // https://acme.yourapp.com/contracts/7
 
 let url = tenancy::url::route(contracts::show, [("contract", 7)]).await?;</pre></div>
-          <p>The first domain of a tenant is its primary domain.</p>
+          <p>The first domain of a tenant is its primary domain. Only the host of the URL changes. A URL on a different host, such as <code>https://example.com/x</code>, stays as it is.</p>
         </article>
 
         <article class="doc" id="d-spawn">
           <h3>Background tasks</h3>
-          <p><code>tokio::spawn</code> starts a task without the tenant. <code>tenancy::spawn</code> starts a task that keeps the tenant.</p>
+          <p>The tenant follows the default database connection. Thus <code>tenancy::current()</code> and the database always agree.</p>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Spawn</th><th>Tenant</th><th>Laravel context</th></tr></thead>
+              <tbody>
+                <tr><td><code>tenancy::spawn</code></td><td>Kept, with the domain of the request</td><td>Kept</td></tr>
+                <tr><td><code>laravel::task::spawn</code>, <code>spawn_blocking</code></td><td>Kept</td><td>Kept</td></tr>
+                <tr><td><code>tokio::spawn</code></td><td>Lost</td><td>Lost</td></tr>
+              </tbody>
+            </table>
+          </div>
 <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>import.rs</b></div><pre class="hl-rust">let handle = tenancy::spawn(async {
     Property::query().count().await   // tenant_acme
 });</pre></div>
@@ -746,11 +776,11 @@ let url = tenancy::url::route(contracts::show, [("contract", 7)]).await?;</pre><
             </table>
           </div>
 <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div><pre class="hl-sh">$ laravel tenants:migrate                              # all ready tenants
-$ laravel tenants:migrate --tenant acme --tenant beos  # some tenants
+$ laravel tenants:migrate --tenant acme --tenant globex  # some tenants
 $ laravel tenants:migrate --concurrency 16             # 16 at the same time
 
 acme: 2 migration(s) ran
-beos: nothing to migrate
+globex: nothing to migrate
 dev: relation "properties" already exists
 Error: 1 tenant(s) failed to migrate</pre></div>
           <p>Do these steps for each deploy:</p>
@@ -763,7 +793,7 @@ Error: 1 tenant(s) failed to migrate</pre></div>
 
         <article class="doc" id="d-provision">
           <h3>Create and delete tenants</h3>
-          <p><code>provision::create</code> creates the tenant, creates its database, migrates it, and adds the domains. If a step fails, the crate deletes the database and sets the tenant to <code>failed</code>. You can call <code>create</code> again.</p>
+          <p><code>provision::create</code> creates the tenant, creates its database, migrates it, and adds the domains. Then it sets the tenant to <code>ready</code>. If a step fails, the crate removes the new domains, deletes the new database, and sets the tenant to <code>failed</code>. You can call <code>create</code> again.</p>
 <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>signup.rs</b></div><pre class="hl-rust">use tenancy::provision::{self, NewTenant};
 use tenancy::{Domain, TenantId};
 
@@ -784,7 +814,10 @@ tenant.primary_domain().await?;
 provision::delete(tenant).await?; // deletes the database and the tenant</pre></div>
           <ul class="facts">
             <li>A tenant ID has a maximum of 63 characters: <code>a-z</code>, <code>0-9</code>, <code>-</code>, and <code>_</code>.</li>
-            <li>If the database already exists, <code>create</code> fails. The crate does not use a database that it did not create.</li>
+            <li>If the database already exists, <code>create</code> fails. The crate does not use or delete a database that it did not create.</li>
+            <li>The IDs <code>a-b</code> and <code>a_b</code> give the same database name. The second tenant gets <code>DatabaseTaken</code>.</li>
+            <li>When two calls create the same ID at the same time, one call wins. The other call gets <code>TenantExists</code>.</li>
+            <li>A <code>failed</code> tenant has no database of its own. <code>delete</code> removes only its registry row.</li>
           </ul>
         </article>
 
@@ -826,7 +859,7 @@ async fn properties_are_per_tenant(app: Application) {
 
     common::cleanup([a, b]).await;
 }</pre></div>
-          <p>The crate has a full example in <code>tests/common/mod.rs</code>. The example makes unique tenant IDs and deletes the test databases.</p>
+          <p>The crate has a full example in <code>tests/common/mod.rs</code>. The example makes unique tenant IDs and deletes the test databases. To measure the coverage on each database, run <code>scripts/coverage.sh</code>.</p>
         </article>
 
         <article class="doc" id="d-errors">
@@ -839,7 +872,8 @@ async fn properties_are_per_tenant(app: Application) {
                 <tr><td><code>UnknownTenant</code></td><td>No tenant has this ID.</td></tr>
                 <tr><td><code>NotReady</code></td><td>The tenant status is <code>pending</code> or <code>failed</code>.</td></tr>
                 <tr><td><code>TenantExists</code></td><td>A tenant with this ID already exists.</td></tr>
-                <tr><td><code>DomainTaken</code></td><td>A different tenant has this domain.</td></tr>
+                <tr><td><code>DomainTaken</code></td><td>A different tenant has this domain, or it is a central domain.</td></tr>
+                <tr><td><code>DatabaseTaken</code></td><td>A different tenant has the database name of this ID.</td></tr>
                 <tr><td><code>InvalidTenantId</code></td><td>The ID has characters that are not permitted.</td></tr>
                 <tr><td><code>InvalidDomain</code></td><td>The text is not a correct host name.</td></tr>
                 <tr><td><code>Misconfigured</code></td><td>The configuration is not correct. The message gives the problem.</td></tr>
@@ -853,11 +887,101 @@ async fn properties_are_per_tenant(app: Application) {
   </div>
 </section>
 
+<section id="tested">
+  <div class="wrap">
+    <span class="label">Tests</span>
+    <h2>Tested to break</h2>
+    <p class="intro">A tenancy bug does not crash. It shows the data of one customer to a different customer, and nobody sees an error. Thus each guarantee of this crate has a test that tries to break it.</p>
+    <div class="grid-4">
+      <div class="card rule">
+        <div class="num">01</div>
+        <h3>Write the guarantee</h3>
+        <p>For example: a request for tenant A never reads the database of tenant B.</p>
+      </div>
+      <div class="card rule">
+        <div class="num">02</div>
+        <h3>Attack it</h3>
+        <p>The test does what a bug, an attacker, or bad luck can do. Then it asserts the tenant, the database, and the rows.</p>
+      </div>
+      <div class="card rule">
+        <div class="num">03</div>
+        <h3>Run it on each database</h3>
+        <p>101 tests run on SQLite, PostgreSQL, and MySQL. CI also runs them on MariaDB. The tests use real databases, not mocks.</p>
+      </div>
+      <div class="card rule">
+        <div class="num">04</div>
+        <h3>Keep it</h3>
+        <p>When a test finds a leak, the crate gets a fix and the test stays. CI fails below 100&nbsp;% line coverage.</p>
+      </div>
+    </div>
+
+    <h3 class="sub">The request lifecycle</h3>
+    <div class="table-wrap attacks">
+      <table>
+        <thead><tr><th>Attack</th><th>Result</th></tr></thead>
+        <tbody>
+          <tr><td>The tenant host in other spellings: uppercase, a trailing dot, <code>:80</code>, <code>:443</code></td><td>The same tenant</td></tr>
+          <tr><td>Hosts that resemble a tenant host: <code>xacme.test</code>, <code>www.acme.test</code>, <code>acme.test.evil.test</code>, a different port</td><td>No tenant</td></tr>
+          <tr><td>Hosts that are not correct: <code>user@acme.test</code>, two hosts in one header, IPv6, port 99999</td><td>A 4xx response</td></tr>
+          <tr><td><code>X-Forwarded-Host</code> or <code>Forwarded</code> with the host of tenant B</td><td>Ignored</td></tr>
+          <tr><td>The session cookie of tenant A on the host of tenant B</td><td>403, and no write</td></tr>
+          <tr><td>A domain that moves to a different tenant, with a 60-second resolver cache</td><td>The next request goes to the new tenant</td></tr>
+          <tr><td>A handler that panics</td><td>The next request has no tenant</td></tr>
+          <tr><td>80 concurrent requests for 4 tenants on 8 threads</td><td>Each response comes from its own tenant</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 class="sub">Multi-threading and async</h3>
+    <div class="table-wrap attacks">
+      <table>
+        <thead><tr><th>Attack</th><th>Result</th></tr></thead>
+        <tbody>
+          <tr><td>Two tenants on one task with <code>join!</code>, which switches at each <code>.await</code></td><td>The scopes never cross</td></tr>
+          <tr><td>64 tasks on 8 worker threads. The tasks resume on different threads.</td><td>Each task keeps its tenant</td></tr>
+          <tr><td>A timeout or <code>select!</code> that cancels a scope, or a panic in a scope</td><td>Nothing stays behind</td></tr>
+          <tr><td>A future that tenant A creates, polled by tenant B</td><td>It reads tenant B. Outside a scope, it fails.</td></tr>
+          <tr><td><code>laravel::task::spawn</code>, <code>spawn_blocking</code>, <code>tokio::spawn</code></td><td>The first two keep the tenant. <code>tokio::spawn</code> has none.</td></tr>
+          <tr><td>The transaction of tenant A calls <code>run</code> for tenant B, then rolls back</td><td>The write of tenant B stays</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 class="sub">Provisioning</h3>
+    <div class="table-wrap attacks">
+      <table>
+        <thead><tr><th>Attack</th><th>Result</th></tr></thead>
+        <tbody>
+          <tr><td>The IDs <code>a-b</code> and <code>a_b</code>, which give one database name</td><td><code>DatabaseTaken</code></td></tr>
+          <tr><td>A tenant ID that gives the name of the central database</td><td>Refused. The central database stays.</td></tr>
+          <tr><td>5 concurrent creates of one ID, and 6 tenants that claim one domain</td><td>One winner each time</td></tr>
+          <tr><td>A taken domain, a failed migration, or a rejected registry write during <code>create</code></td><td>Full rollback</td></tr>
+          <tr><td><code>delete</code> while a transaction of the tenant is open</td><td>The sessions end. The database is dropped.</td></tr>
+        </tbody>
+      </table>
+    </div>
+
+    <h3 class="sub">Bugs that the tests found</h3>
+    <ul class="facts">
+      <li>The IDs <code>a-b</code> and <code>a_b</code> used the same database.</li>
+      <li>A failed create dropped a database that existed before. With the ID <code>central</code>, that was the central database.</li>
+      <li><code>delete</code> on a failed tenant dropped a database that the tenant did not own.</li>
+      <li><code>laravel::task::spawn</code> kept the tenant database but lost the tenant.</li>
+      <li>A session of tenant A was valid on the host of tenant B.</li>
+      <li><code>tenancy::url</code> changed URLs on other hosts, and <code>localhost.evil.test</code> matched <code>localhost</code>.</li>
+      <li>The boot check did not examine cache locks or the workflow store.</li>
+      <li>A taken domain left a <code>ready</code> tenant with some of its domains.</li>
+      <li>On MySQL, a copy of a tenant without a database created an empty tenant.</li>
+      <li>Two spellings of one host gave two different domains.</li>
+    </ul>
+  </div>
+</section>
+
 <section>
   <div class="wrap">
     <span class="label">Status</span>
     <h2>Prototype status</h2>
-    <p class="intro">The requirements come from an application with more than 40 tenants. The same integration tests run on SQLite, PostgreSQL, and MySQL.</p>
+    <p class="intro">The requirements come from an application with more than 40 tenants. The same 101 tests run on SQLite, PostgreSQL, and MySQL, with 100&nbsp;% line coverage.</p>
     <div class="status">
       <div class="card done">
         <h3>Tested</h3>
@@ -865,7 +989,8 @@ async fn properties_are_per_tenant(app: Application) {
           <li>SQLite, PostgreSQL 17, MySQL 8.4, and MariaDB 11</li>
           <li>Isolation of tenant data</li>
           <li>Queries without a tenant</li>
-          <li>40 concurrent tenant scopes</li>
+          <li>Concurrent scopes on one thread and on 8 threads</li>
+          <li>Attacks on hosts, sessions, and spawned tasks</li>
           <li>Tenant identification from the host</li>
           <li>Queued jobs, cache, URLs, and spawned tasks</li>
           <li>Tenant creation, copies, and tenant migrations</li>

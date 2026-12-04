@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
 
-use crate::registry::config;
+use crate::registry::{config, is_central};
 use crate::{Domain, Result, Tenant, TenantId};
 
 type Entry = (Option<TenantId>, Instant);
@@ -22,17 +22,12 @@ pub(crate) async fn resolve(host: &str) -> Result<Resolution> {
         return Ok(Resolution::Unknown);
     };
 
-    let config = config();
-    if config
-        .central_domains
-        .iter()
-        .filter_map(|central| Domain::parse(central).ok())
-        .any(|central| central == domain)
-    {
+    if is_central(&domain) {
         return Ok(Resolution::Central);
     }
 
-    let Some(id) = tenant_id(&domain, Duration::from_secs(config.resolver_ttl_seconds)).await? else {
+    let ttl = Duration::from_secs(config().resolver_ttl_seconds);
+    let Some(id) = tenant_id(&domain, ttl).await? else {
         return Ok(Resolution::Unknown);
     };
 

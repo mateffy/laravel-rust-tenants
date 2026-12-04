@@ -7,7 +7,7 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
             table.string("name");
             table.json("data");
             table.enumeration("status", ["pending", "ready", "failed"]).default("pending");
-            table.string("database_name").length(63).nullable().unique();
+            table.string("database_name").length(63).unique();
             table.timestamps();
         })
         .await?;

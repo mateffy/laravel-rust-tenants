@@ -45,6 +45,8 @@ pub enum Error {
     DomainTaken(Domain),
     #[error("tenant `{0}` already exists")]
     TenantExists(TenantId),
+    #[error("database `{0}` already belongs to a tenant")]
+    DatabaseTaken(String),
     #[error("tenancy is misconfigured: {0}")]
     Misconfigured(String),
     #[error(transparent)]

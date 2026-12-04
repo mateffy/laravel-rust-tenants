@@ -65,3 +65,37 @@ jobs:
           done
           exit 1
       - run: cargo test
+
+  coverage:
+    runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:17
+        env:
+          POSTGRES_HOST_AUTH_METHOD: trust
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+      mysql:
+        image: mysql:8.4
+        env:
+          MYSQL_ROOT_PASSWORD: secret
+        ports: ["33306:3306"]
+    steps:
+      - uses: actions/checkout@v5
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          components: llvm-tools-preview
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: coverage
+      - uses: taiki-e/install-action@cargo-llvm-cov
+      - name: Wait for MySQL
+        run: |
+          for i in $(seq 1 60); do
+            nc -z 127.0.0.1 33306 && sleep 5 && exit 0
+            sleep 2
+          done
+          exit 1
+      - name: Run every test on SQLite, Postgres, and MySQL, and require 100% line coverage
+        run: scripts/coverage.sh --summary-only --fail-under-lines 100

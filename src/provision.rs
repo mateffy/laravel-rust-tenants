@@ -1,7 +1,9 @@
 //! Creating and deleting tenants.
 //!
-//! Creation is a small state machine: `pending` → database created → migrated → `ready`. When a
-//! step fails, the database is dropped and the tenant marked `failed`, so a retry starts clean.
+//! Creation is a small state machine: `pending` → database created → migrated → domains added →
+//! `ready`. When a step fails, the tenant is marked `failed`, and the domains and database this
+//! call added are removed, so a retry starts clean. A database that existed before is never
+//! dropped.
 
 use serde_json::Value;
 
@@ -39,20 +41,16 @@ pub async fn create(new: NewTenant) -> Result<Tenant> {
     let mut tenant = match Tenant::find(&new.id).await? {
         Some(existing) if existing.status == TenantStatus::Failed => existing,
         Some(_) => return Err(Error::TenantExists(new.id)),
-        None => Tenant::insert(&new.id, &new.name, &new.data, None).await?,
+        None => Tenant::insert(&new.id, &new.name, &new.data).await?,
     };
 
     if let Err(error) = provision(&tenant, &new).await {
-        tracing::error!(tenant = %tenant.id, %error, "provisioning failed, rolling back");
-        database::drop(&tenant).await?;
+        tracing::error!(tenant = %tenant.id, %error, "provisioning failed");
         tenant.set_status(TenantStatus::Failed).await?;
         return Err(error);
     }
 
     tenant.set_status(TenantStatus::Ready).await?;
-    for domain in &new.domains {
-        tenant.add_domain(domain).await?;
-    }
     Ok(tenant)
 }
 
@@ -64,16 +62,38 @@ async fn provision(tenant: &Tenant, new: &NewTenant) -> Result<()> {
         )));
     }
 
-    match &new.copy_of {
-        Some(source) => database::create_from(tenant, source).await?,
-        None => database::create(tenant).await?,
+    let result = async {
+        match &new.copy_of {
+            Some(source) => database::create_from(tenant, source).await?,
+            None => database::create(tenant).await?,
+        }
+        migrate::migrate(tenant).await?;
+        // Still `pending`, so a request on these domains gets 503 until the tenant is ready.
+        for domain in &new.domains {
+            tenant.add_domain(domain).await?;
+        }
+        Ok(())
     }
-    migrate::migrate(tenant).await?;
-    Ok(())
+    .await;
+
+    if result.is_err() {
+        // Only this tenant's rows match, so a domain another tenant owns stays with it.
+        for domain in &new.domains {
+            tenant.remove_domain(domain).await?;
+        }
+        // The check above proved the database didn't exist, and database names are unique in the
+        // registry, so whatever this call left under the name is its own.
+        database::drop(tenant).await?;
+    }
+    result
 }
 
-/// Deletes the tenant's database and its registry entry.
+/// Deletes the tenant's database and its registry entry. A `failed` tenant owns no database:
+/// either its own was dropped, or the database existed before and belongs to someone else. So
+/// only its registry entry is deleted.
 pub async fn delete(tenant: Tenant) -> Result<()> {
-    database::drop(&tenant).await?;
+    if tenant.status != TenantStatus::Failed {
+        database::drop(&tenant).await?;
+    }
     tenant.delete_record().await
 }

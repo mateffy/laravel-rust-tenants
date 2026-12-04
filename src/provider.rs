@@ -2,6 +2,7 @@ use laravel::config::cache::{Cache, StoreConfig};
 use laravel::config::database::Database;
 use laravel::config::queue::{ConnectionConfig as QueueConnection, FailedJobs, Queue};
 use laravel::config::session::{Driver as SessionDriver, Session};
+use laravel::config::workflow::{StoreConfig as WorkflowStore, Workflow};
 use laravel::config::{Config, Env};
 use laravel::console::{Console, command};
 use laravel::container::{Container, Registrar};
@@ -87,6 +88,15 @@ pub fn misconfigurations(config: &Config) -> Vec<String> {
     for (name, store) in &config.section::<Cache>().stores {
         if let StoreConfig::Database(store) = store {
             require(&format!("the `{name}` cache store"), store.connection.as_ref());
+            require(
+                &format!("the `{name}` cache store's locks"),
+                store.lock_connection.as_ref(),
+            );
+        }
+    }
+    for (name, store) in &config.section::<Workflow>().stores {
+        if let WorkflowStore::Database(store) = store {
+            require(&format!("the `{name}` workflow store"), store.connection.as_ref());
         }
     }
     let queue = config.section::<Queue>();

@@ -50,8 +50,9 @@ pub struct Tenant {
     /// Application data; tenancy doesn't read it.
     pub data: Value,
     pub status: TenantStatus,
-    /// Overrides the generated database name, as for tenants adopted from an existing database.
-    database_name: Option<String>,
+    /// Stored when the tenant is created, so a later `TENANCY_DATABASE_PREFIX` change doesn't move
+    /// it, and the unique index stops two tenants from sharing one database.
+    database_name: String,
 }
 
 #[derive(db::FromRow)]
@@ -60,7 +61,7 @@ struct TenantRow {
     name: String,
     data: Value,
     status: String,
-    database_name: Option<String>,
+    database_name: String,
 }
 
 const COLUMNS: [&str; 5] = ["id", "name", "data", "status", "database_name"];
@@ -72,6 +73,20 @@ pub fn central() -> Result<AnyConnection> {
 
 pub(crate) fn config() -> TenancyConfig {
     laravel::config().section::<TenancyConfig>().clone()
+}
+
+/// The database name a new tenant gets: the prefix and the id, with `-` changed to `_`.
+fn database_name_for(id: &TenantId) -> String {
+    format!("{}{id}", config().database_prefix).replace('-', "_")
+}
+
+/// Whether `domain` is one of `TENANCY_CENTRAL_DOMAINS`.
+pub(crate) fn is_central(domain: &Domain) -> bool {
+    config()
+        .central_domains
+        .iter()
+        .filter_map(|central| Domain::parse(central).ok())
+        .any(|central| &central == domain)
 }
 
 fn tenants() -> db::Builder {
@@ -130,8 +145,12 @@ impl Tenant {
         Ok(self.domains().await?.into_iter().next())
     }
 
-    /// Adds a domain. The first domain a tenant gets becomes its primary domain.
+    /// Adds a domain. The first domain a tenant gets becomes its primary domain. Central domains
+    /// can't be added.
     pub async fn add_domain(&self, domain: &Domain) -> Result<()> {
+        if is_central(domain) {
+            return Err(Error::DomainTaken(domain.clone()));
+        }
         let is_primary = !domains().filter(col("tenant_id").eq(self.id.as_str())).exists().await?;
         let now = Timestamp::now();
 
@@ -145,11 +164,10 @@ impl Tenant {
             })
             .await;
 
-        match inserted {
-            Ok(_) => {}
-            Err(error) if db::is_unique_violation(&error) => return Err(Error::DomainTaken(domain.clone())),
-            Err(error) => return Err(error.into()),
-        }
+        inserted.map_err(|error| match db::is_unique_violation(&error) {
+            true => Error::DomainTaken(domain.clone()),
+            false => error.into(),
+        })?;
         crate::resolver::forget(domain);
         Ok(())
     }
@@ -165,9 +183,7 @@ impl Tenant {
 
     /// The name of the tenant's database.
     pub fn database_name(&self) -> String {
-        self.database_name
-            .clone()
-            .unwrap_or_else(|| format!("{}{}", config().database_prefix, self.id).replace('-', "_"))
+        self.database_name.clone()
     }
 
     pub(crate) fn ensure_ready(&self) -> Result<()> {
@@ -177,7 +193,9 @@ impl Tenant {
         }
     }
 
-    pub(crate) async fn insert(id: &TenantId, name: &str, data: &Value, database_name: Option<&str>) -> Result<Self> {
+    pub(crate) async fn insert(id: &TenantId, name: &str, data: &Value) -> Result<Self> {
+        let database_name = database_name_for(id);
+        crate::database::identifier(&database_name)?;
         let now = Timestamp::now();
         let inserted = tenants()
             .insert(values! {
@@ -185,16 +203,23 @@ impl Tenant {
                 name: name,
                 data: data.clone(),
                 status: TenantStatus::Pending.as_str(),
-                database_name: database_name,
+                database_name: database_name.as_str(),
                 created_at: now,
                 updated_at: now,
             })
             .await;
 
-        match inserted {
-            Ok(_) => Self::find_or_fail(id).await,
-            Err(error) if db::is_unique_violation(&error) => Err(Error::TenantExists(id.clone())),
-            Err(error) => Err(error.into()),
+        let Err(error) = inserted else {
+            return Self::find_or_fail(id).await;
+        };
+        if !db::is_unique_violation(&error) {
+            return Err(error.into());
+        }
+        // The id is taken, or another id has the same database name: `a-b` and `a_b` both get
+        // `tenant_a_b`.
+        match Self::find(id).await? {
+            Some(_) => Err(Error::TenantExists(id.clone())),
+            None => Err(Error::DatabaseTaken(database_name)),
         }
     }
 

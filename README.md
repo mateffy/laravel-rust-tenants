@@ -33,7 +33,10 @@ Invoice::query().get().await           // Err: no tenant, the default connection
 13. [Testing your app](#testing-your-app)
 14. [Rules of thumb](#rules-of-thumb)
 15. [API reference](#api-reference)
-16. [Limitations](#limitations)
+16. [Tested to break](#tested-to-break)
+17. [Limitations](#limitations)
+18. [Why one database per tenant](#why-one-database-per-tenant)
+19. [Inspiration](#inspiration)
 
 ---
 
@@ -103,13 +106,13 @@ tenancy::run(&tenant, work()).await?;
 
 ```dotenv
 # The central database
-DB_CENTRAL_URL=postgres://app:secret@127.0.0.1:5432/immocore
+DB_CENTRAL_URL=postgres://app:secret@127.0.0.1:5432/yourapp
 
 # Where tenant databases live: a server without a database name, or a directory for SQLite.
 # The scheme selects the adapter (see "Databases").
 TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432
 TENANCY_DATABASE_PREFIX=tenant_          # acme → tenant_acme
-TENANCY_CENTRAL_DOMAINS=immocore.de,admin.immocore.de
+TENANCY_CENTRAL_DOMAINS=yourapp.com,admin.yourapp.com
 TENANCY_POOL_SIZE=5                      # connections per tenant database
 TENANCY_RESOLVER_TTL_SECONDS=60          # host → tenant id cache
 
@@ -120,6 +123,7 @@ DB_CACHE_CONNECTION=central
 DB_CACHE_LOCK_CONNECTION=central
 DB_QUEUE_CONNECTION=central
 DB_QUEUE_FAILED_CONNECTION=central
+DB_WORKFLOW_CONNECTION=central
 ```
 
 | Variable | Default | Meaning |
@@ -194,9 +198,9 @@ tenancy is misconfigured:
 
 ```bash
 laravel migrate --database=central     # the default connection is intentionally unusable
-laravel tenants:create acme "Acme GmbH" --domain acme.immocore.de --domain acme.localhost:8080
+laravel tenants:create acme "Acme GmbH" --domain acme.yourapp.com --domain acme.localhost:8080
 laravel tenants:list
-# acme [ready] Acme GmbH (acme.immocore.de, acme.localhost:8080)
+# acme [ready] Acme GmbH (acme.yourapp.com, acme.localhost:8080)
 ```
 
 Directory layout in the app:
@@ -225,13 +229,14 @@ A relative SQLite directory is relative to the application. Query parameters on 
 |---|---|---|---|
 | Create | `CREATE DATABASE … TEMPLATE template0` | `CREATE DATABASE … utf8mb4` | Creates an empty file |
 | Copy (`copy_of`) | `CREATE DATABASE … TEMPLATE <source>` | Creates the database, then copies each table and its rows | `VACUUM INTO` |
-| Drop | Ends the sessions, then `DROP DATABASE` | Ends the sessions (`KILL`), then `DROP DATABASE` | Deletes the file and its `-wal`, `-shm`, and `-journal` files |
+| Drop | `DROP DATABASE … WITH (FORCE)`, which also ends the sessions (PostgreSQL 13 or later) | Ends the sessions (`KILL`), then `DROP DATABASE` | Deletes the file and its `-wal`, `-shm`, and `-journal` files |
 | Admin connection | The `postgres` database on the server | The server without a database | Not necessary |
 
 The differences between the adapters:
 
 - **Copy on PostgreSQL** disconnects all sessions of the source tenant first. PostgreSQL cannot copy a database that has open connections.
-- **Copy on MySQL** copies tables and rows only. It does not copy views, triggers, or stored routines. A large tenant takes more time than on PostgreSQL.
+- **Copy on MySQL** copies tables and rows only. It does not copy views, triggers, stored routines, or foreign keys. A large tenant takes more time than on PostgreSQL. If the copy fails, provisioning drops the new database.
+- **Copy from a tenant without a database** fails on all adapters. It does not create an empty tenant.
 - **One primary domain** for each tenant: a partial unique index enforces this on PostgreSQL and SQLite. MySQL has no partial indexes, so there only the registry enforces it.
 - **The central database** can use a different driver from the tenant databases. For example, the central tables can be on PostgreSQL and the tenants on SQLite.
 
@@ -250,6 +255,17 @@ Three route middleware resolve the request's host. Matching is exact: no suffix 
 | `central_only` | 404 | runs without a tenant | 404 |
 
 A tenant whose status isn't `ready` (still provisioning, or failed) gets a **503**.
+
+The resolver changes the host to one spelling before it looks it up:
+
+- It changes the host to lowercase.
+- It removes one trailing dot.
+- It removes the ports 80 and 443. It keeps all other ports, so `acme.localhost:8080` and `acme.localhost:8081` are two different domains.
+- It accepts IPv4 addresses, with or without a port. It does not accept IPv6 addresses.
+
+A host that is not a correct domain name gets no tenant. Examples are `user@acme.test`, `a.test,b.test`, and `аcme.test` with a Cyrillic `а`.
+
+The resolver reads only the `Host` header of the request. It ignores `X-Forwarded-Host` and `Forwarded`, unless you trust the proxy. Refer to "Trusting proxies" in the Laravel Rust middleware documentation.
 
 ```rust
 // src/routes/web.rs
@@ -291,6 +307,16 @@ pub async fn index() -> laravel::Result<Inertia> {
 
 The middleware also adds `tenant=<id>` to the request's log context.
 
+### Sessions
+
+The session table is in the central database. Thus one session ID works on the host of each tenant. `require_tenant` and `optional_tenant` bind each session to the tenant that started it:
+
+1. On the first request, the middleware stores the tenant ID in the session, under `tenancy::middleware::SESSION_KEY`.
+2. On each request after that, the middleware compares the stored ID with the tenant of the host.
+3. If the two IDs are different, the response is **403**, and the handler does not run.
+
+Thus a user of tenant A cannot copy a session cookie to the host of tenant B and sign in there as the user with the same ID. Routes without a session, such as `api` routes, do not do this check.
+
 ---
 
 ## Tenant and central code
@@ -316,7 +342,7 @@ let count = tenancy::run(&tenant, async {
 
 ### Reaching central from tenant code
 
-The case immocore hits most is loading the central user or the OAuth state while serving a tenant request. Name the connection; you don't have to leave the tenant scope:
+The most frequent case is loading the central user or the OAuth state while serving a tenant request. Name the connection; you don't have to leave the tenant scope:
 
 ```rust
 let user_id: Option<i64> = db::connection("central")?
@@ -397,7 +423,7 @@ laravel::queue::dispatch(SyncPortal { tenant: tenancy::current()?.id().clone(), 
 Why it's explicit rather than captured automatically:
 
 - **What the job targets is visible in its payload.** Nothing depends on what happened to be active at dispatch.
-- **Fan-out is safe.** A request that dispatches for several tenants, like the immocore `CentralLogin` loop, can't race on a shared context.
+- **Fan-out is safe.** A request that dispatches for several tenants, such as a central login that dispatches for each tenant of a user, can't race on a shared context.
 - **Forgetting it fails safely.** A job without `scoped` has no tenant, so its queries error and the job lands in failed jobs. It can't write to another database.
 
 The queue itself (`jobs`, `failed_jobs`) lives on `central`. The boot check enforces this.
@@ -427,7 +453,7 @@ let key = tenancy::cache::key("custom")?;   // "tenant:acme:custom", for other c
 
 ## URLs
 
-`laravel::url` builds URLs from the request's origin, or from `APP_URL` in jobs and commands. In a job that gives the wrong host (immocore e0c3e3879). `tenancy::url` uses the tenant's domain:
+`laravel::url` builds URLs from the request's origin, or from `APP_URL` in jobs and commands. In a job, that gives the wrong host. `tenancy::url` uses the tenant's domain:
 
 | Where | Domain used |
 |---|---|
@@ -436,10 +462,12 @@ let key = tenancy::cache::key("custom")?;   // "tenant:acme:custom", for other c
 
 ```rust
 let link = tenancy::url::to("/contracts/7").await?;
-// https://acme.immocore.de/contracts/7
+// https://acme.yourapp.com/contracts/7
 
 let link = tenancy::url::route(contracts::show, [("contract", 7)]).await?;
 ```
+
+Only the host changes. The scheme, port, path, query, and fragment stay as they are. A URL on a different host also stays as it is: `tenancy::url::to("https://example.com/x")` returns `https://example.com/x`.
 
 Typical use is mail sent from a queued job:
 
@@ -454,7 +482,13 @@ async fn handle(self) -> laravel::Result<()> {
 
 ## Background tasks
 
-`tokio::spawn` starts a fresh task **without** the tenant. Its queries then fail, which is safe but surprising. Use `tenancy::spawn`, which carries both the tenant and Laravel's context:
+The tenant follows the default database connection. This table shows which spawn keeps the tenant:
+
+| Spawn | Tenant | Laravel context |
+|---|---|---|
+| `tenancy::spawn` | kept, with the domain of the request | kept |
+| `laravel::task::spawn`, `laravel::task::spawn_blocking` | kept, without the domain of the request | kept |
+| `tokio::spawn` | lost | lost |
 
 ```rust
 let handle = tenancy::spawn(async {
@@ -462,7 +496,11 @@ let handle = tenancy::spawn(async {
 });
 ```
 
-Ban the raw spawn in app code:
+Laravel copies the default connection into the tasks that it spawns. This crate gives each of these tasks the tenant of that connection. Thus `tenancy::current()` and the database always agree.
+
+A spawned task keeps its tenant after the scope that spawned it ends. For example, a task that a request for `acme` spawns writes to `tenant_acme`, also after the response is sent. When you delete the tenant, its tasks lose the tenant, and their queries fail.
+
+`tokio::spawn` starts a task without the Laravel context. Laravel helpers panic in such a task. Ban it in app code:
 
 ```toml
 # clippy.toml
@@ -496,13 +534,13 @@ pub async fn migrate(tx: &mut AnyTransaction<'_>) -> laravel::Result<()> {
 
 ```bash
 laravel tenants:migrate                                  # every ready tenant, 4 at a time
-laravel tenants:migrate --tenant acme --tenant beos      # just these
+laravel tenants:migrate --tenant acme --tenant globex      # just these
 laravel tenants:migrate --concurrency 16
 ```
 
 ```
 acme: 2 migration(s) ran
-beos: nothing to migrate
+globex: nothing to migrate
 dev: relation "properties" already exists
 Error: 1 tenant(s) failed to migrate
 ```
@@ -520,7 +558,7 @@ use tenancy::provision::{self, NewTenant};
 
 let tenant = provision::create(
     NewTenant::new(TenantId::new("acme")?, "Acme GmbH")
-        .domain(Domain::parse("acme.immocore.de")?)
+        .domain(Domain::parse("acme.yourapp.com")?)
         .domain(Domain::parse("acme.localhost:8080")?),
 ).await?;
 ```
@@ -528,23 +566,25 @@ let tenant = provision::create(
 Provisioning is a small state machine:
 
 ```
-insert (pending) ─► CREATE DATABASE ─► migrate ─► ready ─► add domains
-                          │ failure anywhere
+insert (pending) ─► CREATE DATABASE ─► migrate ─► add domains ─► ready
+                          │ failure at any step
                           ▼
-                    DROP DATABASE, status = failed   (calling create again retries)
+     remove the new domains, DROP DATABASE, status = failed   (call create again to retry)
 ```
 
-- **It never adopts a database it didn't create.** If `tenant_acme` already exists, provisioning fails.
-- **Cloning a tenant** (immocore's `tenant:clone`): set `copy_of`. Each adapter copies the database in its own way. Refer to [Databases](#databases).
+- **It never adopts or drops a database that it did not create.** Before it creates the database, it makes sure that no database has that name. If `tenant_acme` exists, provisioning fails, and `tenant_acme` stays as it is.
+- **Two tenants never share a database.** The ids `a-b` and `a_b` both give the name `tenant_a_b`. The registry stores the database name of each tenant, with a unique index. The second tenant gets `Err(DatabaseTaken)`.
+- **The database name** is the prefix plus the id, with `-` changed to `_`. The registry stores it when it creates the tenant. If you change `TENANCY_DATABASE_PREFIX` later, current tenants keep their databases. A name longer than 63 characters gives `Err(Misconfigured)` before the registry changes.
+- **Concurrent creates:** when two calls create the same id at the same time, one call wins. The other call gets `Err(TenantExists)`.
+- **Cloning a tenant**: set `copy_of`. Each adapter copies the database in its own way. Refer to [Databases](#databases).
 
   ```rust
   let mut new = NewTenant::new(TenantId::new("acme-staging")?, "Acme (staging)");
   new.copy_of = Some(acme.clone());
   provision::create(new).await?;
   ```
-- **Custom database name**: `database_name` on the row overrides `prefix + id`. immocore needs this for `dev → tenant_scholl_prod`. There's no builder for it yet; set it in the row.
-- **Domains**: `tenant.add_domain(&domain)` (the first one becomes primary; `Err(DomainTaken)` if another tenant has it), `tenant.remove_domain(&domain)` (takes effect immediately; the resolver cache is cleared).
-- **Delete**: `provision::delete(tenant)` drops the database, the domains, and the registry row.
+- **Domains**: `tenant.add_domain(&domain)` (the first one becomes primary; `Err(DomainTaken)` if another tenant or `TENANCY_CENTRAL_DOMAINS` has it), `tenant.remove_domain(&domain)` (takes effect immediately; the resolver cache is cleared). A tenant can remove only its own domains.
+- **Delete**: `provision::delete(tenant)` drops the database, the domains, and the registry row. A `failed` tenant has no database of its own, so for a failed tenant `delete` removes only the registry row.
 
 Tenant ids are slugs: `[a-z0-9][a-z0-9_-]`, at most 63 characters. `TenantId` and `Domain` are validated newtypes, and they're the only way a name reaches SQL.
 
@@ -620,7 +660,7 @@ async fn properties_are_per_tenant(app: Application) {
 `tests/common/mod.rs` in this crate is a full working example:
 
 - it runs the same tests on each database;
-- it creates and migrates the central database one time for each test process;
+- it creates a new central database, and migrates it, one time for each test process;
 - it generates unique ids;
 - it cleans up after itself.
 
@@ -640,7 +680,18 @@ docker run -d --name laravel-tenants-mysql -e MYSQL_ROOT_PASSWORD=secret -p 127.
 
 For MariaDB, use the `mysql` driver and set `TENANCY_TEST_MYSQL=mariadb://root:secret@127.0.0.1:33306`.
 
-CI (`.github/workflows/rust.yml`) runs the tests on SQLite, PostgreSQL 17, MySQL 8.4, and MariaDB 11. It also runs `cargo fmt`, clippy, and a build for each database feature.
+To measure the coverage, install [`cargo-llvm-cov`](https://github.com/taiki-e/cargo-llvm-cov). Then run the tests on each database and merge the results:
+
+```bash
+scripts/coverage.sh --summary-only                     # SQLite, PostgreSQL, and MySQL
+TENANCY_TEST_DRIVERS=sqlite scripts/coverage.sh --html # one database, as an HTML report
+```
+
+CI (`.github/workflows/rust.yml`) does these jobs:
+
+- It runs the tests on SQLite, PostgreSQL 17, MySQL 8.4, and MariaDB 11.
+- It runs the tests with coverage on SQLite, PostgreSQL, and MySQL. It fails below 100 % line coverage.
+- It runs `cargo fmt`, clippy, and a build for each database feature.
 
 The tests create `tenancy_test_central` and one database for each test tenant. They drop the tenant databases at the end. If a test panics, it can leave `tenancy_test_*` databases. Drop them manually.
 
@@ -651,7 +702,7 @@ The tests create `tenancy_test_central` and one database for each test tenant. T
 1. **Tenant code never names a database.** It uses models or `db::default_connection()`. Only central code names `"central"`.
 2. **Never fall back.** If you catch `NoTenant`, return an error or a 404. Don't retry against central.
 3. **Jobs:** a `tenant: TenantId` field plus `jobs::scoped`, always.
-4. **Spawning:** `tenancy::spawn`, never `tokio::spawn`.
+4. **Spawning:** `tenancy::spawn` or `laravel::task::spawn`, never `tokio::spawn`.
 5. **Cache:** `tenancy::cache` in tenant code. Plain `laravel::cache` is shared by all tenants.
 6. **URLs in jobs and mail:** `tenancy::url`.
 7. **Look up central data by connection name**, not by leaving the tenant. Use `central(…)` only for code that must see "no tenant".
@@ -666,12 +717,13 @@ The tests create `tenancy_test_central` and one database for each test tenant. T
 | `run(&Tenant, F) -> Result<F::Output>` | `Err(UnknownTenant/NotReady)` before `F` runs |
 | `central(F) -> F::Output` | nested no-tenant scope |
 | `current() -> Result<Arc<TenantContext>>` / `try_current()` | `.tenant()`, `.id()`, `.connection()`, `.domain()` |
-| `spawn(F) -> JoinHandle` | keeps the tenant and app context |
+| `spawn(F) -> JoinHandle` | keeps the tenant, its request domain, and the app context |
 | `NO_TENANT` | the default connection name |
 | `Tenant` | `find`, `find_or_fail`, `all`, `domains`, `primary_domain`, `add_domain`, `remove_domain`, `database_name`; fields `id`, `name`, `data` (JSON), `status` |
 | `TenantStatus` | `Pending`, `Ready`, `Failed` |
 | `TenantId`, `Domain` | validated newtypes (`TenantId::new`, `Domain::parse`) |
 | `middleware::{require_tenant, optional_tenant, central_only}` | route middleware |
+| `middleware::SESSION_KEY` | the session key that binds a session to its tenant |
 | `jobs::scoped(TenantId)` | job middleware |
 | `cache::{get, put, has, forget, key}` | tenant-prefixed cache |
 | `url::{to, route}` | URLs on the tenant's domain |
@@ -680,7 +732,100 @@ The tests create `tenancy_test_central` and one database for each test tenant. T
 | `database::{exists, create, create_from, drop, disconnect, connection_name}` | low-level DB management |
 | `database::Adapter` | `Postgres`, `MySql`, `Sqlite`; `Adapter::current()`, `Adapter::for_url(url)` |
 | `registry::central()` | the central connection (`AnyConnection`) |
-| `Error` | `NoTenant`, `UnknownTenant`, `NotReady`, `DomainTaken`, `TenantExists`, `Misconfigured`, … |
+| `Error` | `NoTenant`, `InvalidTenantId`, `InvalidDomain`, `UnknownTenant`, `NotReady`, `DomainTaken`, `TenantExists`, `DatabaseTaken`, `Misconfigured`, `Database`, `Io`, `Laravel` |
+
+---
+
+## Tested to break
+
+A tenancy bug does not crash. It shows the data of one customer to a different customer, and nobody sees an error. Code review alone cannot find all of these bugs. Thus each guarantee of this crate has a test that tries to break it.
+
+### The method
+
+1. Write down a guarantee. For example: "A request for tenant A never reads the database of tenant B."
+2. Write a test that attacks the guarantee. The test does what a bug, an attacker, or bad luck can do.
+3. Run the test on SQLite, PostgreSQL, and MySQL.
+4. If the test finds a leak, fix the crate. Keep the test, so that the leak cannot come back.
+
+These rules apply to each test:
+
+- The tests use real databases, not mocks. 101 tests run on each database: 20 unit tests and 81 integration tests. CI also runs them on MariaDB.
+- Each line of the crate runs in a minimum of one test. CI fails below 100 % line coverage.
+- Coverage alone is not the goal. Each test asserts the result: which tenant, which database, and which rows. A line that runs without an assertion is not verified.
+- Each test asserts the safe result, not only "no error". A refused request must also leave no rows, no domains, and no databases behind.
+
+### The request lifecycle
+
+The HTTP tests (`tests/identification.rs`) send requests through the full middleware stack:
+
+| Attack | Result that the tests assert |
+|---|---|
+| The tenant host in other spellings: uppercase, trailing dot, `:80`, `:443` | The same tenant |
+| Hosts that resemble a tenant host: `xacme.test`, `www.acme.test`, `acme.test.evil.test`, `acme.test:8080`, `acme_x.test` instead of `acme-x.test` | No tenant |
+| Hosts that are not correct: `user@acme.test`, two hosts in one header, an IPv6 address, port 99999 | A 4xx response |
+| Domains with a port, and IPv4 addresses with and without a port | Exact match only |
+| `X-Forwarded-Host`, `Forwarded`, `X-Original-Host`, or `X-Host` with the host of tenant B | Ignored |
+| The session of tenant A on the host of tenant B | 403, and no write |
+| A tenant that is still provisioning, or that failed | 503 |
+| A tampered registry row with an unsafe database name | 500, before a connection opens |
+| A domain that moves to a different tenant, with a 60-second resolver cache | The next request goes to the new tenant |
+| A tenant that is deleted behind the resolver cache | The next request gets 404 |
+| A handler that panics | The next request has no tenant |
+| 60 concurrent requests for 4 tenants on one thread, and 80 on 8 threads | Each response comes from its own tenant |
+| A central request after a tenant request | No tenant in the scope or in the log context |
+
+### Multi-threading and async
+
+The scope tests (`tests/scoping.rs` and `tests/threads.rs`) attack the task-local scope:
+
+| Attack | Result that the tests assert |
+|---|---|
+| Two tenants on one task with `join!`, which switches between them at each `.await` | The scopes never cross |
+| 64 tasks for 4 tenants on 8 worker threads. The test asserts that tasks resume on a different thread. | Each task keeps its tenant on each thread |
+| A scope that a timeout or `select!` cancels | Nothing stays behind |
+| A panic in a scope, also in a nested scope | The outer scope comes back |
+| `run` in `run`, and `central` in `run` | Each scope ends with its future, and the outer scope comes back |
+| A future that a scope for tenant A creates but does not poll | Outside a scope, it fails. In the scope of tenant B, it reads tenant B. |
+| `laravel::task::spawn` and `spawn_blocking` | They keep the tenant |
+| `tokio::spawn` | No tenant |
+| A spawned task that runs after its scope ends | It keeps its own tenant |
+| A task that holds a connection when its tenant is deleted | No tenant |
+| A transaction of tenant A that calls `run` for tenant B, then rolls back | The write of tenant B stays. It is not part of the transaction of tenant A. |
+| `central` in an open transaction | The transaction continues after `central` |
+
+### Provisioning and the registry
+
+The provisioning tests (`tests/provisioning.rs`, `tests/operations.rs`, and `tests/configuration.rs`) attack the life cycle of tenants:
+
+| Attack | Result that the tests assert |
+|---|---|
+| The ids `a-b` and `a_b`, which map to one database name | `Err(DatabaseTaken)` for the second id |
+| The id `central`, which maps to the name of the central database | Refused. The central database stays, also after `delete`. |
+| 5 concurrent creates of one id | 1 tenant, 4 `Err(TenantExists)` |
+| 6 tenants that claim one domain at the same time | 1 owner |
+| A domain that is taken, during `create` | Full rollback: no domains, no database, status `failed` |
+| A migration that fails | The new database is dropped. A retry works. |
+| A copy of a tenant that has no database | Refused, with no empty tenant |
+| A registry write that the database rejects | The error comes back, and nothing stays behind |
+| `delete` while a transaction of the tenant is open | The sessions end, and the database is dropped |
+| A tenant that is deleted, then created again | An empty database. The old `Tenant` value reaches no database. |
+| Cache keys such as `-b:token` from tenant `a`, against tenant `a-b` | No access |
+| Each setting that lets a query follow the tenant scope | The application does not boot |
+
+### Bugs that the tests found
+
+The work on these tests found ten bugs. Each bug now has a test:
+
+1. The ids `a-b` and `a_b` used the same database.
+2. When provisioning found a database with the new name, the rollback dropped that database. With the id `central`, it dropped the central database.
+3. `delete` on a failed tenant dropped the database that provisioning refused to adopt.
+4. `laravel::task::spawn` kept the database of the tenant but lost the tenant. Thus `current()` and the database did not agree.
+5. A session of tenant A was valid on the host of tenant B.
+6. `tenancy::url::to("https://example.com/x")` returned `https://acme.testhttps://example.com/x`. Also, `http://localhost.evil.test` matched the origin `http://localhost`.
+7. The boot check did not examine the cache lock connection or the workflow store.
+8. When a domain was taken, `create` returned an error but left a `ready` tenant with some of its domains.
+9. On MySQL, a copy of a tenant without a database created an empty tenant.
+10. `Domain::parse` refused `acme.test.:8080` and kept `acme.test:080` as a different domain.
 
 ---
 
@@ -695,6 +840,7 @@ This is a prototype. Not done yet, in planned order (details in [`CONCEPT.md` §
 5. Signed tenant URLs and the central-domain OAuth handoff.
 6. `tenants:run` and per-tenant scheduling. For now, schedule a central task that calls `for_each_tenant`.
 7. A test kit, and cleanup for test tenants when a test panics.
+8. Adopting a database that exists, for example a database from before the migration to this crate. Provisioning refuses this on purpose at this time. It needs an explicit API.
 
 Framework gaps it works around:
 
@@ -703,3 +849,30 @@ Framework gaps it works around:
 - **URLs**: there's no scoped URL origin, which is why `tenancy::url` exists alongside `laravel::url`.
 
 Not planned: subdomain, path or header identification; single-database mode; resource syncing. A PostgreSQL "schema per tenant" adapter is possible later. It uses fewer connections, but it changes the schema of each connection, so it must be opt-in.
+
+---
+
+## Why one database per tenant
+
+This crate supports one model of multi-tenancy: a separate database for each tenant. It does not offer other models. There are four reasons.
+
+**The projects that use it.** The projects that this crate is for use one database for each tenant. The crate solves the problems of these projects first.
+
+**It is the best fit for B2B software.** When each customer is a company, a separate database makes many daily tasks simple:
+
+- **Data imports.** You import the data of a new customer into one empty database. No other customer is in the same tables.
+- **Compliance.** Many enterprise customers ask for hard isolation of their data. A separate database gives that isolation, and you still run only one application.
+- **Fixes by hand.** When the data of one customer is incorrect, you connect to the database of that customer and fix it. A query with an incorrect `WHERE` cannot change the data of a different customer.
+- **Exports and backups.** A customer can get a full copy of its own data. You can back up, restore, or delete the data of one customer without changes to the other customers.
+
+**One thing, done well.** Other libraries offer many models of tenancy: a database for each tenant, a schema for each tenant, one shared database with a tenant column, and combinations of these. This crate does only the database-per-tenant model. Thus it can solve the difficult parts of this model fully: provisioning, migrations for many databases, copies, connections, and jobs.
+
+**Less code, more safety.** Each additional model adds code paths. Each code path is a new place where data can leak. With one model, the crate stays small. This makes it possible to test every line and to attack every guarantee. Refer to [Tested to break](#tested-to-break). Other models of tenancy are a better fit for other libraries.
+
+---
+
+## Inspiration
+
+This crate is inspired by [stancl/tenancy](https://tenancyforlaravel.com) for Laravel PHP. I used stancl/tenancy for years, and I like its approach: tenants in a central registry, identification by domain, tenant-aware jobs, and commands that migrate all tenants. This crate takes these ideas to Laravel Rust.
+
+The primary difference comes from the language. Laravel PHP libraries such as stancl/tenancy start a tenant by changing global state, and they change it back at the end. Rust has async tasks, and many requests share one thread. Thus this crate uses a scope for each tenant instead of global state. Refer to [How it works](#how-it-works).

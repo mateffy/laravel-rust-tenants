@@ -16,13 +16,26 @@ where
     rebase(laravel::url::route(handler, parameters)?).await
 }
 
+/// Moves a URL on the application's origin to the tenant's domain. A URL on a different host,
+/// such as `https://example.com/x`, stays as it is.
 async fn rebase(url: String) -> Result<String> {
     let domain = domain().await?;
     let origin = laravel::url::to("/");
-    let scheme = origin.split_once("://").map_or("https", |(scheme, _)| scheme);
-    let rest = url.strip_prefix(origin.as_str()).unwrap_or(&url);
+    Ok(rebase_onto(&url, origin.trim_end_matches('/'), &domain))
+}
 
-    Ok(format!("{scheme}://{domain}{rest}"))
+fn rebase_onto(url: &str, origin: &str, domain: &Domain) -> String {
+    // The origin must end at a path, query, or fragment: `http://localhost` is not the origin of
+    // `http://localhost.evil.com/x`.
+    let Some(rest) = url
+        .strip_prefix(origin)
+        .filter(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']))
+    else {
+        return url.to_owned();
+    };
+    let scheme = origin.split_once("://").map_or("https", |(scheme, _)| scheme);
+
+    format!("{scheme}://{domain}{rest}")
 }
 
 async fn domain() -> Result<Domain> {
@@ -36,4 +49,99 @@ async fn domain() -> Result<Domain> {
         .primary_domain()
         .await?
         .ok_or_else(|| Error::Misconfigured(format!("tenant `{}` has no domain", context.id())))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn rebase(url: &str, origin: &str, domain: &str) -> String {
+        rebase_onto(url, origin, &Domain::parse(domain).unwrap())
+    }
+
+    #[test]
+    fn urls_on_the_app_origin_move_to_every_form_of_tenant_domain() {
+        let cases = [
+            ("acme.test", "https://acme.test/invoices/7"),
+            ("app.eu.acme.example.com", "https://app.eu.acme.example.com/invoices/7"),
+            ("acme.test:8080", "https://acme.test:8080/invoices/7"),
+            ("ACME.test:443", "https://acme.test/invoices/7"),
+            ("localhost", "https://localhost/invoices/7"),
+            ("localhost:3000", "https://localhost:3000/invoices/7"),
+            ("127.0.0.1", "https://127.0.0.1/invoices/7"),
+            ("192.168.1.20:9000", "https://192.168.1.20:9000/invoices/7"),
+        ];
+        for (domain, expected) in cases {
+            assert_eq!(
+                rebase("https://app.example.com/invoices/7", "https://app.example.com", domain),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn every_form_of_app_origin_is_replaced_entirely() {
+        let cases = [
+            ("http://localhost", "http://localhost/x", "http://acme.test/x"),
+            ("http://localhost:8000", "http://localhost:8000/x", "http://acme.test/x"),
+            ("http://127.0.0.1:8000", "http://127.0.0.1:8000/x", "http://acme.test/x"),
+            ("https://example.com", "https://example.com/x", "https://acme.test/x"),
+            (
+                "https://www.example.com",
+                "https://www.example.com/x",
+                "https://acme.test/x",
+            ),
+        ];
+        for (origin, url, expected) in cases {
+            assert_eq!(rebase(url, origin, "acme.test"), expected, "{origin}");
+        }
+    }
+
+    #[test]
+    fn the_path_query_and_fragment_stay_as_they_are() {
+        let origin = "https://app.example.com";
+        assert_eq!(rebase(origin, origin, "acme.test"), "https://acme.test");
+        assert_eq!(
+            rebase("https://app.example.com/", origin, "acme.test"),
+            "https://acme.test/"
+        );
+        assert_eq!(
+            rebase("https://app.example.com?page=2", origin, "acme.test"),
+            "https://acme.test?page=2"
+        );
+        assert_eq!(
+            rebase("https://app.example.com#top", origin, "acme.test"),
+            "https://acme.test#top"
+        );
+        assert_eq!(
+            rebase(
+                "https://app.example.com/a/b%20c?next=https://app.example.com/x#f",
+                origin,
+                "acme.test:8080"
+            ),
+            "https://acme.test:8080/a/b%20c?next=https://app.example.com/x#f"
+        );
+    }
+
+    #[test]
+    fn urls_on_other_hosts_are_not_changed() {
+        let origin = "http://localhost";
+        for url in [
+            "https://evil.test/x",
+            "http://localhost.evil.test/x",
+            "http://localhost:8000/x",
+            "http://localhostx/x",
+            "https://localhost/x",
+            "//evil.test/x",
+            "/relative",
+            "",
+        ] {
+            assert_eq!(rebase(url, origin, "acme.test"), url);
+        }
+    }
+
+    #[test]
+    fn an_origin_without_a_scheme_gets_https() {
+        assert_eq!(rebase("localhost/x", "localhost", "acme.test"), "https://acme.test/x");
+    }
 }

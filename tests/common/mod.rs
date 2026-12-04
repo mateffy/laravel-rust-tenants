@@ -37,7 +37,7 @@ pub fn driver() -> TestDriver {
 }
 
 /// The directory for SQLite files. Each test process gets its own.
-fn sqlite_directory() -> String {
+pub fn sqlite_directory() -> String {
     format!("{}/laravel-tenants/{}", env!("CARGO_TARGET_TMPDIR"), std::process::id())
 }
 
@@ -77,6 +77,11 @@ pub fn tenant_migrations() -> Migrations {
 }
 
 pub fn configure() -> ApplicationBuilder {
+    configure_with_migrations(tenant_migrations())
+}
+
+/// The test application, with `migrations` as the tenant migrations.
+pub fn configure_with_migrations(migrations: Migrations) -> ApplicationBuilder {
     if driver() == TestDriver::Sqlite {
         std::fs::create_dir_all(sqlite_directory()).unwrap();
     }
@@ -93,6 +98,7 @@ pub fn configure() -> ApplicationBuilder {
             ("DB_QUEUE_CONNECTION", "central".to_owned()),
             ("DB_QUEUE_FAILED_CONNECTION", "central".to_owned()),
             ("SESSION_CONNECTION", "central".to_owned()),
+            ("DB_WORKFLOW_CONNECTION", "central".to_owned()),
         ])
         .with_config(|config, _| {
             let database = config.section_mut::<Database>();
@@ -103,7 +109,7 @@ pub fn configure() -> ApplicationBuilder {
             }
         })
         .with_providers(|providers| {
-            providers.add(TenancyServiceProvider::new(tenant_migrations()));
+            providers.add(TenancyServiceProvider::new(migrations));
         })
 }
 
@@ -119,37 +125,25 @@ pub async fn setup_central() {
         return;
     }
 
-    match driver() {
-        TestDriver::Postgres => {
-            let maintenance = db::connection("maintenance").unwrap();
-            let exists: Option<i32> = db::query!(
-                maintenance,
-                "SELECT 1 FROM pg_database WHERE datname = {CENTRAL_DATABASE}"
-            )
-            .scalar()
+    // A fresh central database per test process, so the central migration runs every time.
+    let fresh: &[String] = match driver() {
+        TestDriver::Postgres => &[
+            format!("DROP DATABASE IF EXISTS \"{CENTRAL_DATABASE}\" WITH (FORCE)"),
+            format!("CREATE DATABASE \"{CENTRAL_DATABASE}\""),
+        ],
+        TestDriver::MySql => &[
+            format!("DROP DATABASE IF EXISTS `{CENTRAL_DATABASE}`"),
+            format!("CREATE DATABASE `{CENTRAL_DATABASE}`"),
+        ],
+        TestDriver::Sqlite => &[],
+    };
+    for statement in fresh {
+        let maintenance = db::connection("maintenance").unwrap();
+        maintenance
+            .query(db::sqlx::AssertSqlSafe(statement.clone()))
+            .statement()
             .await
             .unwrap();
-            if exists.is_none() {
-                maintenance
-                    .query(db::sqlx::AssertSqlSafe(format!(
-                        "CREATE DATABASE \"{CENTRAL_DATABASE}\""
-                    )))
-                    .statement()
-                    .await
-                    .unwrap();
-            }
-        }
-        TestDriver::MySql => {
-            db::connection("maintenance")
-                .unwrap()
-                .query(db::sqlx::AssertSqlSafe(format!(
-                    "CREATE DATABASE IF NOT EXISTS `{CENTRAL_DATABASE}`"
-                )))
-                .statement()
-                .await
-                .unwrap();
-        }
-        TestDriver::Sqlite => {}
     }
 
     let migrations = laravel::db::migrations!("database/migrations");
@@ -158,7 +152,64 @@ pub async fn setup_central() {
         migrations: &migrations,
     };
     migrator.migrate(|_| {}).await.unwrap();
+    install_rejecting_triggers().await;
     *ready = true;
+}
+
+/// Makes the central database reject any tenant id or domain that starts with `reject-`, so
+/// tests can make a registry write fail for a reason other than a unique index.
+async fn install_rejecting_triggers() {
+    let central = db::connection("central").unwrap();
+    let statements: Vec<String> = match driver() {
+        TestDriver::Sqlite => ["tenants", "tenant_domains"]
+            .iter()
+            .zip(["id", "domain"])
+            .map(|(table, column)| {
+                format!(
+                    "CREATE TRIGGER IF NOT EXISTS reject_{table} BEFORE INSERT ON {table} \
+                     WHEN NEW.{column} LIKE 'reject-%' BEGIN SELECT RAISE(ABORT, 'rejected by a test trigger'); END"
+                )
+            })
+            .collect(),
+        TestDriver::Postgres => std::iter::once(
+            "CREATE OR REPLACE FUNCTION tenancy_test_reject() RETURNS trigger LANGUAGE plpgsql AS \
+             $$ BEGIN RAISE EXCEPTION 'rejected by a test trigger'; END $$"
+                .to_owned(),
+        )
+        .chain(
+            ["tenants", "tenant_domains"]
+                .iter()
+                .zip(["id", "domain"])
+                .map(|(table, column)| {
+                    format!(
+                        "CREATE OR REPLACE TRIGGER reject_{table} BEFORE INSERT ON {table} FOR EACH ROW \
+                 WHEN (NEW.{column} LIKE 'reject-%') EXECUTE FUNCTION tenancy_test_reject()"
+                    )
+                }),
+        )
+        .collect(),
+        TestDriver::MySql => ["tenants", "tenant_domains"]
+            .iter()
+            .zip(["id", "domain"])
+            .flat_map(|(table, column)| {
+                [
+                    format!("DROP TRIGGER IF EXISTS reject_{table}"),
+                    format!(
+                        "CREATE TRIGGER reject_{table} BEFORE INSERT ON {table} FOR EACH ROW \
+                         BEGIN IF NEW.{column} LIKE 'reject-%' THEN \
+                         SIGNAL SQLSTATE '45000' SET MESSAGE_TEXT = 'rejected by a test trigger'; END IF; END"
+                    ),
+                ]
+            })
+            .collect(),
+    };
+    for statement in statements {
+        central
+            .query(db::sqlx::AssertSqlSafe(statement))
+            .unprepared()
+            .await
+            .unwrap();
+    }
 }
 
 /// A unique tenant id, so tests can run in parallel against one central database.
@@ -185,6 +236,59 @@ pub async fn cleanup(tenants: impl IntoIterator<Item = Tenant>) {
     for tenant in tenants {
         provision::delete(tenant).await.unwrap();
     }
+}
+
+/// Provisions a tenant without domains.
+pub async fn bare_tenant(label: &str) -> Tenant {
+    provision::create(NewTenant::new(unique_id(label), label))
+        .await
+        .unwrap()
+}
+
+pub async fn insert_note(body: &str) -> laravel::Result<()> {
+    db::table("notes").insert(db::values! { body: body }).await?;
+    Ok(())
+}
+
+pub async fn note_count() -> laravel::Result<i64> {
+    Ok(db::table("notes").count().await? as i64)
+}
+
+pub async fn notes() -> laravel::Result<Vec<String>> {
+    db::table("notes").order_by("id").pluck("body").await
+}
+
+/// Writes a row to the central `tenants` table directly, as a broken or tampered registry would.
+pub async fn insert_tenant_row(id: &str, status: &str, database_name: &str) {
+    db::table("tenants")
+        .connection("central")
+        .insert(db::values! {
+            id: id,
+            name: id,
+            data: serde_json::json!({}),
+            status: status,
+            database_name: database_name,
+            created_at: laravel::time::Timestamp::now(),
+            updated_at: laravel::time::Timestamp::now(),
+        })
+        .await
+        .unwrap();
+}
+
+pub async fn delete_tenant_row(id: &str) {
+    use laravel::db::col;
+    db::table("tenant_domains")
+        .connection("central")
+        .filter(col("tenant_id").eq(id))
+        .delete()
+        .await
+        .unwrap();
+    db::table("tenants")
+        .connection("central")
+        .filter(col("id").eq(id))
+        .delete()
+        .await
+        .unwrap();
 }
 
 /// The name of the database that the default connection uses. For SQLite, the file name
