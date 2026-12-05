@@ -116,13 +116,16 @@
   .card { background: var(--white); border: var(--line); box-shadow: var(--shadow); padding: 24px; }
 
   .grid-4 { display: grid; grid-template-columns: repeat(4, 1fr); gap: 22px; }
-  .rule .num { font: 700 40px/1 "Space Mono", monospace; margin-bottom: 14px; }
-  .rule h3 { font-size: 20px; line-height: 1.2; margin: 0 0 10px; }
-  .rule p { margin: 0; font-size: 16px; }
-  .rule:nth-child(1) { background: var(--yellow); }
-  .rule:nth-child(2) { background: var(--blue); }
-  .rule:nth-child(3) { background: var(--pink); }
-  .rule:nth-child(4) { background: var(--green); }
+  .rules { border-bottom: var(--line); }
+  .rule { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 40px; align-items: center; border-top: var(--line); padding: 36px 0; }
+  .rule .num { display: inline-block; font: 700 22px/1 "Space Mono", monospace; border: var(--line); box-shadow: 3px 3px 0 var(--ink); padding: 8px 10px; margin-bottom: 16px; }
+  .rule:nth-child(1) .num { background: var(--yellow); }
+  .rule:nth-child(2) .num { background: var(--blue); }
+  .rule:nth-child(3) .num { background: var(--pink); }
+  .rule:nth-child(4) .num { background: var(--green); }
+  .rule h3 { font-size: 26px; line-height: 1.15; letter-spacing: -.01em; margin: 0 0 10px; }
+  .rule p { margin: 0; }
+  .rule .window { min-width: 0; }
 
   .table-wrap { overflow-x: auto; border: var(--line); box-shadow: var(--shadow); background: var(--white); }
   table { width: 100%; border-collapse: collapse; min-width: 680px; font-size: 16px; }
@@ -238,6 +241,7 @@
   footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-top: 22px; padding-bottom: 22px; font: 700 14px "Space Mono", monospace; }
 
   @media (max-width: 900px) {
+    .rule { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 28px 0; }
     .hero-bottom { grid-template-columns: minmax(0, 1fr); gap: 36px; }
     .docs { grid-template-columns: minmax(0, 1fr); }
     .toc { position: static; flex-direction: row; flex-wrap: wrap; background: none; border: 0; box-shadow: none; gap: 8px; }
@@ -418,28 +422,64 @@ tenancy::storage::<span class="f">disk</span>()?
   <div class="wrap">
     <span class="label">Safety</span>
     <h2>How the crate keeps data apart</h2>
-    <p class="intro">A data leak between customers is the worst failure of a SaaS application. The crate uses four rules to prevent it.</p>
-    <div class="grid-4">
-      <div class="card rule">
-        <div class="num">01</div>
-        <h3>The tenant is not global state</h3>
-        <p>The crate keeps the tenant in a Tokio task-local. The tenant applies only to the future that you give to <code>tenancy::run</code>.</p>
-      </div>
-      <div class="card rule">
-        <div class="num">02</div>
-        <h3>The scope stops with the future</h3>
-        <p>When the future completes, the tenant scope stops. This also occurs when the future fails, panics, or is dropped.</p>
-      </div>
-      <div class="card rule">
-        <div class="num">03</div>
-        <h3>A query without a tenant fails</h3>
-        <p>The default connection is <code>tenancy:none</code>. No database has this name. Thus, a query outside a tenant scope returns an error.</p>
-      </div>
-      <div class="card rule">
-        <div class="num">04</div>
-        <h3>An incorrect config stops the boot</h3>
-        <p>If the session, queue, cache, or workflows can write to a tenant database, the application does not boot. The error gives each problem.</p>
-      </div>
+    <p class="intro">A data leak between customers is the worst failure of a SaaS application. Four rules prevent it. Each one is tested by <a href="#tested">tests that try to break it</a>, on SQLite, PostgreSQL, and MySQL.</p>
+    <div class="rules">
+      <article class="rule">
+        <div class="rule-text">
+          <span class="num">01</span>
+          <h3>The tenant is not global state</h3>
+          <p>The tenant lives in a Tokio task-local, not in a global variable. It applies only to the future that you give to <code>tenancy::run</code>. Two requests for two tenants can run on the same thread at the same time, and each one reads its own database.</p>
+        </div>
+        <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>two tenants, one thread</b></div>
+<pre><span class="k">let</span> invoices = || <span class="k">async</span> { Invoice::<span class="f">query</span>().<span class="f">get</span>().<span class="k">await</span> };
+
+<span class="k">let</span> (a, b) = tokio::<span class="f">join!</span>(
+    tenancy::<span class="f">run</span>(&amp;acme, <span class="f">invoices</span>()),
+    tenancy::<span class="f">run</span>(&amp;globex, <span class="f">invoices</span>()),
+);
+<span class="c">// a: from</span> <span class="ok">tenant_acme</span>
+<span class="c">// b: from</span> <span class="ok">tenant_globex</span></pre></div>
+      </article>
+      <article class="rule">
+        <div class="rule-text">
+          <span class="num">02</span>
+          <h3>The scope ends with the future</h3>
+          <p>When the future completes, the tenant scope ends. This also happens when the future returns an error, panics, or is dropped, such as on a timeout. Code after it never runs as the tenant by accident.</p>
+        </div>
+        <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>after the scope</b></div>
+<pre><span class="k">let</span> result = tenancy::<span class="f">run</span>(&amp;acme, <span class="k">async</span> {
+    <span class="f">import_invoices</span>().<span class="k">await</span>?; <span class="c">// fails halfway</span>
+    Ok(())
+}).<span class="k">await</span>;
+
+tenancy::<span class="f">current</span>()  <span class="no">Err(NoTenant)</span></pre></div>
+      </article>
+      <article class="rule">
+        <div class="rule-text">
+          <span class="num">03</span>
+          <h3>A query without a tenant fails</h3>
+          <p>The default database connection is <code>tenancy:none</code>, and no database has this name. A query that runs outside a tenant scope gets an error. It never reaches the database of a different tenant, or the central database.</p>
+        </div>
+        <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/config/database.rs</b></div>
+<pre>database.default = tenancy::NO_TENANT;
+
+<span class="c">// a handler outside a tenant scope</span>
+Invoice::<span class="f">query</span>().<span class="f">get</span>().<span class="k">await</span>  <span class="no">Err(…)</span>
+<span class="c">// no connection is named tenancy:none</span></pre></div>
+      </article>
+      <article class="rule">
+        <div class="rule-text">
+          <span class="num">04</span>
+          <h3>A wrong configuration stops the boot</h3>
+          <p>Sessions, cache, queues, and workflows must use the central connection by name. If one of them would follow the tenant scope, the application does not start. The error lists each problem.</p>
+        </div>
+        <div class="window"><div class="window-bar"><span></span><span></span><span></span><b>terminal</b></div>
+<pre>$ laravel serve
+<span class="no">tenancy is misconfigured:</span>
+- the `database` cache store has no explicit
+  database connection; it would follow the
+  tenant scope</pre></div>
+      </article>
     </div>
   </div>
 </section>
