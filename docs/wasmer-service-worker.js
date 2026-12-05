@@ -172,8 +172,7 @@ scope.addEventListener('fetch', (event) => {
         (async () => {
             // Requests from the app's document, which is the only nested document of the site.
             const client = event.clientId ? await scope.clients.get(event.clientId) : undefined;
-            const fromApp =
-                client?.frameType === 'nested' && !new URL(client.url).pathname.startsWith(HOST_PATH);
+            const fromApp = client?.frameType === 'nested' && !new URL(client.url).pathname.startsWith(HOST_PATH);
             if (fromApp) return toGuest(request, url);
             // The runtime's Web Workers need the isolation headers too, to share memory with the page.
             const response = await fetch(request);
