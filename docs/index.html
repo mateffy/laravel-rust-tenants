@@ -54,8 +54,9 @@
   .btn:active, .nav-links a:active { transform: translate(6px, 6px); box-shadow: none; }
 
   /* hero */
-  /* The hero spans the full width; the nav and the sections stay in .wrap. */
-  .hero { padding: 40px clamp(16px, 4vw, 64px) 80px; }
+  /* The nav and the hero are wider than .wrap, which holds the sections. */
+  .hero { max-width: 1360px; margin: 0 auto; padding: 40px 16px 80px; }
+  .wrap.wide { max-width: 1360px; }
   .tags { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 28px; }
   .sticker { display: inline-block; font: 700 13px/1 "Space Mono", monospace; text-transform: uppercase; letter-spacing: .04em; border: var(--line); padding: 7px 10px; box-shadow: 3px 3px 0 var(--ink); }
   .sticker.pink { background: var(--pink); }
@@ -264,7 +265,7 @@
 </head>
 <body>
 
-<div class="wrap">
+<div class="wrap wide">
   <nav>
     <a class="logo" href="#"><i></i>laravel-tenants</a>
     <div class="nav-links">
