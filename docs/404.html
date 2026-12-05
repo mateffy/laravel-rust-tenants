@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="color-scheme" content="light">
+<title>Not found · laravel-tenants</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'><rect x='1.5' y='1.5' width='29' height='29' fill='%23ffde59' stroke='black' stroke-width='3'/><rect x='8' y='8' width='7' height='7' fill='black'/><rect x='17' y='17' width='7' height='7' fill='black'/></svg>">
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&display=swap" rel="stylesheet">
+<style>
+  :root { --ink: #000; --paper: #fff8e7; --white: #fff; --yellow: #ffde59; --pink: #ff8fc8; --line: 3px solid var(--ink); }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 24px 16px;
+    background-color: var(--paper); background-image: radial-gradient(rgba(0,0,0,.14) 1.2px, transparent 1.2px); background-size: 24px 24px;
+    color: var(--ink); font: 500 18px/1.5 "Space Grotesk", ui-sans-serif, system-ui, sans-serif;
+  }
+  main { max-width: 620px; background: var(--white); border: var(--line); box-shadow: 8px 8px 0 var(--ink); padding: 28px; }
+  .sticker { display: inline-block; background: var(--pink); border: 2px solid var(--ink); box-shadow: 3px 3px 0 var(--ink); padding: 5px 9px; font: 700 12px "Space Mono", monospace; text-transform: uppercase; letter-spacing: .04em; }
+  h1 { margin: 16px 0 10px; font-size: clamp(30px, 6vw, 42px); line-height: 1.1; letter-spacing: -.025em; }
+  p { margin: 0 0 14px; }
+  code { font: 400 15px "Space Mono", monospace; border: 2px solid var(--ink); padding: 0 5px; word-break: break-all; }
+  .actions { display: flex; flex-wrap: wrap; gap: 14px; margin-top: 22px; }
+  .btn { display: inline-block; font-weight: 700; text-decoration: none; color: var(--ink); border: var(--line); box-shadow: 4px 4px 0 var(--ink); padding: 10px 18px; background: var(--white); }
+  .btn.yellow { background: var(--yellow); }
+  [hidden] { display: none; }
+</style>
+</head>
+<body>
+<main>
+  <span class="sticker" id="kind">404</span>
+  <div id="demo-link" hidden>
+    <h1>This link points into a browser tab.</h1>
+    <p>The live demo runs completely in the browser tab that opened it, with its databases. A link to one of its pages, such as a shared note, opens only in the same browser, while that tab is open.</p>
+    <p>For anyone else, the data does not exist: nothing is stored on a server.</p>
+  </div>
+  <div id="not-found">
+    <h1>This page does not exist.</h1>
+    <p>There is nothing at <code id="path"></code>.</p>
+  </div>
+  <div class="actions">
+    <a class="btn yellow" href="/demo/">Open the live demo</a>
+    <a class="btn" href="/">laravel-tenants</a>
+  </div>
+</main>
+<script>
+  // Paths such as /@acme/shared/notes/1 belong to the live demo's app.
+  const path = location.pathname;
+  document.getElementById('path').textContent = path;
+  if (path.startsWith('/@')) {
+    document.getElementById('demo-link').hidden = false;
+    document.getElementById('not-found').hidden = true;
+    document.getElementById('kind').textContent = 'Live demo';
+  }
+</script>
+</body>
+</html>

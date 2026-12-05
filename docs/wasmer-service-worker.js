@@ -1,10 +1,12 @@
 /*
  * The HTTP ingress of @wasmer/sdk (copied from @wasmer/sdk/dist/service-worker.js), with these
- * changes for the Laravel Rust demo:
+ * changes for Laravel Rust apps (laravel-rust-browser):
  *
- * - It shares the origin of the website. Only the demo's iframe (the one nested document) and the
+ * - It shares the origin of the website. Only the app's iframe (the one nested document) and the
  *   requests it makes go to the guest; every other page and request goes to the network.
- * - The demo page gets the cross-origin isolation headers, which GitHub Pages can't send.
+ * - The page that runs the app gets the cross-origin isolation headers, which static hosts such
+ *   as GitHub Pages can't send.
+ * - No X-Frame-Options on the app's responses: the page shows the app in an iframe.
  * - A new server replaces the old one, so a reload works.
  * - Requests to other origins, such as Google Fonts, go to the network.
  * - X-Forwarded-Host and X-Forwarded-Proto, as a reverse proxy sends them: the guest sees
@@ -16,7 +18,7 @@
  *   itself (in Cache Storage, which survives the worker being stopped) and sends them with each
  *   request. Without it, Laravel's session, and with it the CSRF check and login, would not work.
  */
-const COOKIE_CACHE = 'wasmer-demo-cookies';
+const COOKIE_CACHE = 'laravel-rust-browser-cookies';
 // The host document of the SDK. The SDK asks for /.wasmer/host.html; vite.config.js changes that,
 // because GitHub Pages doesn't deploy a folder whose name starts with a dot.
 const HOST_PATH = '/wasmer-host/';
@@ -142,15 +144,20 @@ async function discoverRoute() {
     );
     return activeRoute;
 }
-// The demo page lives here. Its document gets the cross-origin isolation headers.
-const DEMO_PATH = '/demo/';
+// The page that runs the app. Its document gets the cross-origin isolation headers. The Vite plugin
+// fills in the page's base path.
+const PAGE_PATH = '/demo/';
+// Paths of the app that may also open in a tab of their own, such as a shared link. While a page
+// runs the app, these go to it; otherwise to the network. Set with the plugin's `appPaths`.
+const APP_PATHS = ["/@"];
+const isAppPath = (path) => APP_PATHS.some((prefix) => path.startsWith(prefix));
 
 scope.addEventListener('fetch', (event) => {
     const request = event.request;
     const url = new URL(request.url);
     // Other origins, such as Google Fonts, go to the network.
     if (url.origin !== scope.location.origin) return;
-    // The host document and its script. The document is nested in the isolated demo page, so it
+    // The host document and its script. The document is nested in the isolated page, so it
     // needs the isolation headers too.
     if (url.pathname.startsWith(HOST_PATH)) {
         if (request.mode === 'navigate') event.respondWith(fetch(request).then(isolated));
@@ -158,21 +165,26 @@ scope.addEventListener('fetch', (event) => {
     }
 
     if (request.mode === 'navigate') {
-        // A page of the site. Only the demo page changes: it gets the isolation headers.
+        // A page of the site. Only the page that runs the app changes: it gets the isolation headers.
         if (request.destination === 'document') {
-            if (url.pathname.startsWith(DEMO_PATH)) event.respondWith(fetch(request).then(isolated));
+            if (url.pathname.startsWith(PAGE_PATH)) event.respondWith(fetch(request).then(isolated));
+            else if (isAppPath(url.pathname)) event.respondWith(toGuest(request, url));
             return;
         }
-        // A navigation inside the demo's iframe: a page of the app.
+        // A navigation inside the app's iframe: a page of the app.
         event.respondWith(toGuest(request, url));
         return;
     }
 
     event.respondWith(
         (async () => {
-            // Requests from the app's document, which is the only nested document of the site.
+            // Requests from the app's documents: the app's iframe, the only nested document of the
+            // site, and app paths open in a tab of their own.
             const client = event.clientId ? await scope.clients.get(event.clientId) : undefined;
-            const fromApp = client?.frameType === 'nested' && !new URL(client.url).pathname.startsWith(HOST_PATH);
+            const clientPath = client ? new URL(client.url).pathname : '';
+            const fromApp =
+                (client?.frameType === 'nested' && !clientPath.startsWith(HOST_PATH)) ||
+                (client?.frameType === 'top-level' && isAppPath(clientPath));
             if (fromApp) return toGuest(request, url);
             // The runtime's Web Workers need the isolation headers too, to share memory with the page.
             const response = await fetch(request);
@@ -271,7 +283,8 @@ function receiveResponse(route, value) {
     const pairs = Array.isArray(message.headers) ? message.headers : Object.entries(message.headers ?? {});
     for (const [name, value] of pairs) {
         if (name.toLowerCase() === 'set-cookie') setCookies.push(value);
-        else headers.append(name, value);
+        // The page shows the app in an iframe, which this header would forbid.
+        else if (name.toLowerCase() !== 'x-frame-options') headers.append(name, value);
     }
     // Preserve cross-origin isolation when the host page uses SharedArrayBuffer.
     headers.set('cross-origin-embedder-policy', 'require-corp');

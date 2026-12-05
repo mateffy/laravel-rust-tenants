@@ -15,8 +15,8 @@
             crossorigin="anonymous"
             href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;700&family=Space+Mono:wght@400;700&display=swap"
         />
-      <script type="module" crossorigin src="/demo/assets/index-l6mNFQPB.js"></script>
-      <link rel="stylesheet" crossorigin href="/demo/assets/index-BToO7azW.css">
+      <script type="module" crossorigin src="/demo/assets/index-DOC5fjeY.js"></script>
+      <link rel="stylesheet" crossorigin href="/demo/assets/index-DCx2t-1k.css">
     </head>
     <body>
         <header class="bar">
@@ -31,48 +31,7 @@
             </nav>
         </header>
 
-        <main class="stage" id="stage">
-            <section class="boot" id="boot" aria-live="polite">
-                <span class="sticker">Experimental</span>
-                <h1>A Laravel Rust app, <span class="hl">in this tab.</span></h1>
-                <p class="lead">
-                    The demo app, its HTTP server, and one SQLite database for each workspace run here, compiled to
-                    WebAssembly. Nothing goes to a server after this page loads.
-                </p>
-                <ol class="steps" id="steps">
-                    <li data-step="download">
-                        <span class="step-name">Download the app</span>
-                        <span class="step-detail"></span>
-                        <span class="progress"><span id="progress"></span></span>
-                    </li>
-                    <li data-step="runtime">
-                        <span class="step-name">Start the WebAssembly runtime</span><span class="step-detail"></span>
-                    </li>
-                    <li data-step="migrate">
-                        <span class="step-name">Create the central database</span><span class="step-detail"></span>
-                    </li>
-                    <li data-step="seed">
-                        <span class="step-name">Create the demo workspaces</span><span class="step-detail"></span>
-                    </li>
-                    <li data-step="serve">
-                        <span class="step-name">Start the HTTP server</span><span class="step-detail"></span>
-                    </li>
-                </ol>
-                <p class="fineprint">
-                    The data stays in this tab. A reload starts again with new databases. Needs a current Chrome, Edge,
-                    or Firefox.
-                </p>
-            </section>
-            <div class="preview" id="preview"></div>
-        </main>
-
-        <aside class="console" id="console" hidden>
-            <div class="console-bar">
-                <b>Server output</b>
-                <button class="button button-small" id="console-close" type="button">Close</button>
-            </div>
-            <pre id="log"></pre>
-        </aside>
+        <main class="stage" id="app"></main>
 
     </body>
 </html>
