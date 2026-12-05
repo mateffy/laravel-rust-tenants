@@ -65,6 +65,11 @@ async fn tenant_id(domain: &Domain, ttl: Duration) -> Result<Option<TenantId>> {
     Ok(id)
 }
 
+/// The id of the tenant that has `domain`, from the cache when it is fresh.
+pub(crate) async fn tenant_of(domain: &Domain) -> Result<Option<TenantId>> {
+    tenant_id(domain, Duration::from_secs(config().resolver_ttl_seconds)).await
+}
+
 pub(crate) fn forget(domain: &Domain) {
     let mut cache = CACHE.lock().expect("resolver cache");
     cache.entries.remove(domain);

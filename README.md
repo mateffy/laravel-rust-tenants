@@ -147,6 +147,7 @@ TENANCY_CENTRAL_DOMAINS=yourapp.com,admin.yourapp.com
 TENANCY_POOL_SIZE=5                      # connections per tenant database
 TENANCY_MAX_POOLS=100                    # open tenant pools; unused ones close first
 TENANCY_RESOLVER_TTL_SECONDS=60          # host → tenant id cache
+# TENANCY_PATH_PREFIX=/@                 # tenant paths: yourapp.com/@acme/...
 TENANCY_DATABASE_USERS=false             # true: a database user for each tenant
 TENANCY_DISK=local                       # the disk for tenant files
 
@@ -171,6 +172,7 @@ DB_WORKFLOW_CONNECTION=central
 | `TENANCY_DATABASE_USERS` | `false` | a database user for each tenant (PostgreSQL, MySQL). Refer to [A database user for each tenant](#a-database-user-for-each-tenant) |
 | `TENANCY_CENTRAL_DOMAINS` | — | comma-separated hosts that serve the central app |
 | `TENANCY_RESOLVER_TTL_SECONDS` | `60` | how long a resolved host stays cached |
+| `TENANCY_PATH_PREFIX` | empty | the path that starts tenant paths, such as `/@`. Empty means no path identification. Refer to [Identifying tenants by path](#by-path). |
 | `TENANCY_DISK` | `local` | the disk that holds the files of each tenant |
 | `TENANCY_DISK_PREFIX` | `tenants` | the directory on that disk for the tenant directories |
 
@@ -322,26 +324,31 @@ The most connections to the server are thus about `TENANCY_MAX_POOLS × TENANCY_
 
 ## Identifying tenants in HTTP
 
-Three route middleware resolve the request's host. Matching is exact: no suffix or wildcard matching. It's case-insensitive, ignores `:80`/`:443`, and keeps any other port.
+Identification finds the tenant of a request. Isolation does not change with it: whichever way you identify the tenant, the request then runs in a tenant scope, and its queries go to the tenant's database only.
 
-| Middleware | Tenant host | Central host | Unknown host |
+There are three ways to identify the tenant:
+
+| Way | Tenant URL | Use it when |
+|---|---|---|
+| [By host](#by-host) (default) | `acme.yourapp.com/invoices`, `invoices.acme.com` | Each tenant can have its own subdomain or domain. You need a wildcard DNS record and a wildcard TLS certificate for subdomains. |
+| [By path](#by-path) | `yourapp.com/@acme/invoices` | All tenants share one domain. For example, your host does not support wildcard domains, or you do not want to manage DNS. |
+| [In your own way](#in-your-own-way) | anything | The request names the tenant in a different way: an API key, a header, or a claim in a token. |
+
+You can use more than one way in the same application. For example, tenant paths for the web app, custom domains for some tenants, and API keys for the API.
+
+### The route middleware
+
+Three route middleware decide which routes run as a tenant:
+
+| Middleware | Tenant host or tenant path | Central host | Unknown host |
 |---|---|---|---|
 | `require_tenant` | runs as the tenant | 404 | 404 |
 | `optional_tenant` | runs as the tenant | runs without a tenant | runs without a tenant |
 | `central_only` | 404 | runs without a tenant | 404 |
 
-A tenant whose status isn't `ready` (still provisioning, or failed) gets a **503**.
+A tenant path with a tenant that is not in the registry gets 404 from all three middleware.
 
-The resolver changes the host to one spelling before it looks it up:
-
-- It changes the host to lowercase.
-- It removes one trailing dot.
-- It removes the ports 80 and 443. It keeps all other ports, so `acme.localhost:8080` and `acme.localhost:8081` are two different domains.
-- It accepts IPv4 addresses, with or without a port. It does not accept IPv6 addresses.
-
-A host that is not a correct domain name gets no tenant. Examples are `user@acme.test`, `a.test,b.test`, and `аcme.test` with a Cyrillic `а`.
-
-The resolver reads only the `Host` header of the request. It ignores `X-Forwarded-Host` and `Forwarded`, unless you trust the proxy. Refer to "Trusting proxies" in the Laravel Rust middleware documentation.
+A tenant whose status is not `ready` (still provisioning, or failed) gets a **503**.
 
 ```rust
 // src/routes/web.rs
@@ -360,14 +367,14 @@ pub fn routes(route: &mut Router) {
         route.post("/signup", signup::store);
     });
 
-    // Both: e.g. health or legal pages that adapt to the tenant
+    // Both: for example, legal pages that show the tenant's name when there is a tenant
     route.middleware(optional_tenant).group(|route| {
         route.get("/imprint", imprint::show);
     });
 }
 ```
 
-Inside `require_tenant` handlers you write ordinary code. Models and `db::default_connection()` hit the tenant database:
+Inside `require_tenant` handlers you write ordinary code. Models and `db::default_connection()` use the tenant database:
 
 ```rust
 pub async fn index() -> laravel::Result<Inertia> {
@@ -381,7 +388,200 @@ pub async fn index() -> laravel::Result<Inertia> {
 }
 ```
 
-The middleware also adds `tenant=<id>` to the request's log context.
+Each middleware also adds `tenant=<id>` to the log context of the request.
+
+### By host
+
+Host identification is the default. It needs no setup. Each domain in the registry belongs to one tenant: add domains with `NewTenant::domain` when you create the tenant, or with `Tenant::add_domain` later. The hosts in `TENANCY_CENTRAL_DOMAINS` are central.
+
+The middleware compares the full host. There is no suffix or wildcard matching: `xacme.yourapp.com` does not match `acme.yourapp.com`. Before it compares, it changes the host to one spelling:
+
+- It changes the host to lowercase.
+- It removes one trailing dot.
+- It removes the ports 80 and 443. It keeps all other ports, so `acme.localhost:8080` and `acme.localhost:8081` are two different domains.
+- It accepts IPv4 addresses, with or without a port. It does not accept IPv6 addresses.
+
+A host that is not a correct domain name gets no tenant. Examples are `user@acme.test`, `a.test,b.test`, and `аcme.test` with a Cyrillic `а`.
+
+The middleware reads only the `Host` header of the request. It ignores `X-Forwarded-Host` and `Forwarded`, unless you trust the proxy. Refer to "Trusting proxies" in the Laravel Rust middleware documentation.
+
+The resolver caches `host → tenant id` for `TENANCY_RESOLVER_TTL_SECONDS`. It never caches tenant rows. `add_domain` and `remove_domain` clear the cache entry on the server that makes the change. Other servers see the change when their entry expires.
+
+### By path
+
+Path identification puts tenants on the central domain, such as `yourapp.com/@acme/invoices`.
+
+#### Set it up
+
+1. Set the prefix of tenant paths:
+
+   ```bash
+   TENANCY_PATH_PREFIX=/@
+   ```
+
+2. Add the global middleware `identify_by_path`:
+
+   ```rust
+   // src/app.rs
+   .with_middleware(|middleware, _| {
+       middleware.append(tenancy::middleware::identify_by_path);
+   })
+   ```
+
+3. Register the tenant routes under `PATH_ROUTES`:
+
+   ```rust
+   // src/routes/web.rs
+   use tenancy::middleware::{PATH_ROUTES, central_only, require_tenant};
+
+   route.prefix(PATH_ROUTES).middleware(require_tenant).group(|route| {
+       route.get("/", dashboard::index);              // yourapp.com/@acme
+       route.get("/invoices", invoices::index);       // yourapp.com/@acme/invoices
+   });
+   route.middleware(central_only).group(|route| {
+       route.get("/", home::show);                    // yourapp.com
+   });
+   ```
+
+#### How a request moves
+
+For `GET yourapp.com/@acme/invoices`:
+
+1. `identify_by_path` sees a central host and a path that starts with the prefix.
+2. It reads the tenant id `acme`. A tenant id that is not valid, such as `ACME` or `%61cme`, gets 404.
+3. It changes the path that the router sees to `/_tenancy/invoices`. `PATH_ROUTES` is `/_tenancy`.
+4. The router finds the route `invoices::index` under `PATH_ROUTES`.
+5. `require_tenant` finds `acme` in the registry and runs the route as `acme`. A tenant that is not in the registry gets 404.
+
+The request keeps its URL. `request.path()`, `request.url()`, and the Inertia page URL show `/@acme/invoices`. Only the router sees the internal path.
+
+On a central domain, the internal path itself gets 404: `yourapp.com/_tenancy/invoices` is not a second way in.
+
+#### Choose a prefix
+
+The prefix must start with `/`. Its last character must be a character that no tenant id has. A tenant id has only lowercase letters, digits, and `-`. These prefixes are correct:
+
+| Prefix | Tenant URL |
+|---|---|
+| `/@` | `yourapp.com/@acme/invoices` |
+| `/t/` | `yourapp.com/t/acme/invoices` |
+| `/workspaces/` | `yourapp.com/workspaces/acme/invoices` |
+| `/~` | `yourapp.com/~acme/invoices` |
+
+This rule makes sure that a tenant path can never look like a central path. With the prefix `/t/`, the central page `/terms` stays central. The application does not boot with a prefix that does not obey the rule, such as `/t` or `/`.
+
+There is no prefix `/`, for URLs such as `yourapp.com/acme`. With it, a tenant id could hide a central page: a sign-up with the id `pricing` or `login` would take over `yourapp.com/pricing` or `yourapp.com/login`. With self-service sign-up, any user can choose the id. Thus the crate requires a prefix.
+
+#### URLs and redirects
+
+`tenancy::url` builds URLs under the tenant path. Refer to [URLs](#urls).
+
+Redirects stay in the tenant. In a tenant path, these `Location` values move under the tenant path:
+
+- A relative path, such as `/login` from `Authenticate`. It becomes `/@acme/login`.
+- A route under `PATH_ROUTES`, such as `Redirect::route(invoices::index)`. It becomes `https://yourapp.com/@acme/invoices`.
+
+Other redirects do not change. To send the user to a central page, redirect to its full URL, such as `laravel::url::to("/pricing")`.
+
+The middleware cannot change links in your HTML or your frontend. Put the tenant path before each link. For example, give each page the path of `tenancy::url::to("")`, which is `/@acme`, and write links as `${base}/invoices`.
+
+#### Sessions with tenant paths
+
+All tenants share one host, and thus one session cookie. The session check in [Sessions](#sessions) still applies. A user who opens a second tenant gets a fresh session and must sign in again. To keep several tenants signed in at the same time, use host identification.
+
+#### Tenant paths and tenant domains together
+
+The routes under `PATH_ROUTES` also answer on tenant domains, at every path. If `acme` has the domain `acme.com`, then `yourapp.com/@acme/invoices` and `acme.com/invoices` run the same route as the same tenant. On a tenant domain, `tenancy::url` builds URLs on that domain, and the internal path gets 404: `acme.com/_tenancy/invoices` is not a second way in.
+
+Requests to an unknown host do not change.
+
+### In your own way
+
+Some requests name the tenant in a different way. Examples are an API key, a header from a trusted service, or a claim in a signed token. For these requests, write your own middleware. When it knows the tenant, it calls `tenancy::middleware::run_as`:
+
+```rust
+pub async fn run_as(tenant: Tenant, request: Request, next: Next) -> laravel::Result<Response>
+```
+
+`run_as` does the same steps as `require_tenant` after identification:
+
+- A tenant that is not `ready` gets a 503.
+- The session, if the route has one, is bound to the tenant. Refer to [Sessions](#sessions).
+- `tenancy::current()`, the tenant database, `tenancy::storage`, and the cache key prefix belong to the tenant until the response is ready.
+- `tenancy::url` builds URLs on the host of the request.
+- The log context gets `tenant=<id>`.
+
+Your middleware decides who can name which tenant. `run_as` does not check this.
+
+#### Example: an API key
+
+The API key names the tenant, and only the holder of the key knows it. Store a hash of each key in a central table. `ApiKey` is a model of your application, with `hash` and `find_by_hash` functions that you write:
+
+```rust
+// src/http/middleware/tenant_from_api_key.rs
+use laravel::http::{Next, Request, Response, middleware};
+use tenancy::{Tenant, TenantId};
+
+use crate::models::ApiKey; // #[model(connection = "central")]
+
+#[middleware]
+pub async fn tenant_from_api_key(request: Request, next: Next) -> laravel::Result<Response> {
+    let Some(key) = request.bearer_token() else {
+        laravel::abort!(401)
+    };
+    let Some(api_key) = ApiKey::find_by_hash(&ApiKey::hash(key)).await? else {
+        laravel::abort!(401)
+    };
+    let id = TenantId::new(&api_key.tenant_id)?;
+    let Some(tenant) = Tenant::find(&id).await? else {
+        laravel::abort!(401)
+    };
+    tenancy::middleware::run_as(tenant, request, next).await
+}
+```
+
+```rust
+// src/routes/api.rs
+route.middleware(tenant_from_api_key).group(|route| {
+    route.get("/invoices", api::invoices::index); // runs as the tenant of the key
+});
+```
+
+#### Example: a header from a trusted service
+
+An internal service names the tenant in a header. A shared secret proves that the request comes from the service, not from a user. The example compares the secret in constant time with the [`constant_time_eq`](https://crates.io/crates/constant_time_eq) crate:
+
+```rust
+#[middleware]
+pub async fn tenant_from_service(request: Request, next: Next) -> laravel::Result<Response> {
+    let secret = laravel::config().section::<ServiceConfig>().secret.clone(); // your config section
+    let given = request.header("x-service-secret").unwrap_or_default();
+    if !constant_time_eq::constant_time_eq(given.as_bytes(), secret.as_bytes()) {
+        laravel::abort!(401)
+    }
+    let Some(id) = request.header("x-tenant").and_then(|id| TenantId::new(id).ok()) else {
+        laravel::abort!(404)
+    };
+    let Some(tenant) = Tenant::find(&id).await? else {
+        laravel::abort!(404)
+    };
+    tenancy::middleware::run_as(tenant, request, next).await
+}
+```
+
+Do not trust a tenant header alone. Any client can set a header.
+
+#### Rules for your own middleware
+
+- Check that the caller may use the tenant before you call `run_as`. For a signed-in user, check that the user belongs to the tenant.
+- Answer an unknown or invalid tenant with an error, such as 401 or 404. Do not continue without a tenant.
+- Load the tenant with `Tenant::find` for each request. Do not keep `Tenant` values between requests: the registry can change.
+- Do not call `run_as` for a tenant that a different middleware already identified on the same route.
+- If the route has a session, a change of tenant empties the session. Thus a "current workspace" that the user selects and the session stores does not work with `run_as`: the session is emptied when the selection changes. Put the tenant in the URL (by host or by path) instead.
+
+#### Tenant tokens
+
+For webhooks and other URLs on the central domain, `middleware::signed_tenant(purpose)` reads the tenant from a signed token in the URL. Refer to [Tenant tokens](#tenant-tokens-webhooks-oauth-and-login-handoff).
 
 ### Sessions
 
@@ -529,12 +729,14 @@ let key = tenancy::cache::key("custom")?;   // "tenant:acme:custom", for other c
 
 ## URLs
 
-`laravel::url` builds URLs from the request's origin, or from `APP_URL` in jobs and commands. In a job, that gives the wrong host. `tenancy::url` uses the tenant's domain:
+`laravel::url` builds URLs from the request's origin, or from `APP_URL` in jobs and commands. In a job, that gives the wrong host. `tenancy::url` uses the tenant's domain, or its tenant path:
 
-| Where | Domain used |
+| Where | URLs start with |
 |---|---|
-| in a request | the host the request came in on |
+| in a request on a tenant host | the host the request came in on |
+| in a request on a tenant path | the tenant path, such as `https://yourapp.com/@acme` |
 | in jobs, commands, `run(...)` | the tenant's **primary** domain (its first domain) |
+| in jobs, commands, `run(...)`, for a tenant without a domain | the tenant path on `APP_URL`, if `TENANCY_PATH_PREFIX` is set |
 
 ```rust
 let link = tenancy::url::to("/contracts/7").await?;
@@ -543,7 +745,7 @@ let link = tenancy::url::to("/contracts/7").await?;
 let link = tenancy::url::route(contracts::show, [("contract", 7)]).await?;
 ```
 
-Only the host changes. The scheme, port, path, query, and fragment stay as they are. A URL on a different host also stays as it is: `tenancy::url::to("https://example.com/x")` returns `https://example.com/x`.
+For a tenant host, only the host changes. The scheme, port, path, query, and fragment stay as they are. For a tenant path, the tenant path also goes before the path, and the internal `PATH_ROUTES` prefix goes away. A URL on a different host also stays as it is: `tenancy::url::to("https://example.com/x")` returns `https://example.com/x`.
 
 Typical use is mail sent from a queued job:
 
@@ -924,6 +1126,8 @@ To fix the format, run `cargo fmt` and `taplo fmt`.
 | `TenantId`, `Domain` | validated newtypes (`TenantId::new`, `Domain::parse`) |
 | `middleware::{require_tenant, optional_tenant, central_only}` | route middleware |
 | `middleware::signed_tenant(purpose)` | runs a route as the tenant of the `{tenant_token}` parameter |
+| `middleware::identify_by_path`, `middleware::PATH_ROUTES` | global middleware for tenant paths, and the prefix of the tenant routes |
+| `middleware::run_as(tenant, request, next)` | runs a request as a tenant that your own middleware identified |
 | `middleware::{SESSION_KEY, CENTRAL_SESSION}` | the session key that binds a session to its owner, and the central owner |
 | `jobs::scoped(TenantId)` | job middleware |
 | `cache::{get, put, has, forget, key}` | tenant-prefixed cache |
@@ -954,7 +1158,7 @@ A tenancy bug does not crash. It shows the data of one customer to a different c
 
 These rules apply to each test:
 
-- The tests use real databases, not mocks. 157 tests run on each database: 23 unit tests and 134 integration tests. CI also runs them on MariaDB.
+- The tests use real databases, not mocks. 176 tests run on each database: 26 unit tests and 150 integration tests. CI also runs them on MariaDB.
 - Each line of the crate runs in a minimum of one test. CI fails below 100 % line coverage.
 - Coverage alone is not the goal. Each test asserts the result: which tenant, which database, and which rows. A line that runs without an assertion is not verified.
 - Each test asserts the safe result, not only "no error". A refused request must also leave no rows, no domains, and no databases behind.
@@ -1059,7 +1263,7 @@ Framework gaps it works around:
 - **Jobs**: there's no global job middleware hook, so every tenant job must add `jobs::scoped` itself.
 - **URLs**: there's no scoped URL origin, which is why `tenancy::url` exists alongside `laravel::url`.
 
-Not planned: subdomain, path or header identification; single-database mode; resource syncing. A PostgreSQL "schema per tenant" adapter is possible later. It uses fewer connections, but it changes the schema of each connection, so it must be opt-in.
+Not planned: single-database mode; resource syncing. For identification by other request data, such as a header, use [`run_as`](#in-your-own-way). A PostgreSQL "schema per tenant" adapter is possible later. It uses fewer connections, but it changes the schema of each connection, so it must be opt-in.
 
 ---
 

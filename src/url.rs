@@ -1,9 +1,14 @@
-//! Absolute URLs on the active tenant's domain: the domain of the current request, or the
-//! tenant's primary domain in jobs and commands, where `laravel::url` would use `APP_URL`.
+//! Absolute URLs for the active tenant, where `laravel::url` would use `APP_URL`: on the domain of
+//! the current request, or under its tenant path (`example.com/@acme/...`) with path
+//! identification. In jobs and commands, on the tenant's primary domain, or under its tenant path
+//! if it has no domain and `TENANCY_PATH_PREFIX` is set.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use crate::{Domain, Error, Result, current};
+use crate::context::Entry;
+use crate::middleware::strip_path_routes;
+use crate::registry::config;
+use crate::{Error, Result, current};
 
 /// `laravel::url::to(path)` on the tenant's domain.
 pub async fn to(path: &str) -> Result<String> {
@@ -74,15 +79,25 @@ fn split_origin(url: &str) -> (&str, &str) {
     url.split_at(end)
 }
 
-/// Moves a URL on the application's origin to the tenant's domain. A URL on a different host,
-/// such as `https://example.com/x`, stays as it is.
-async fn rebase(url: String) -> Result<String> {
-    let domain = domain().await?;
-    let origin = laravel::url::to("/");
-    Ok(rebase_onto(&url, origin.trim_end_matches('/'), &domain))
+/// Where the tenant's URLs start: `https://acme.test`, or `https://example.com/@acme` for a
+/// tenant path. With path identification on, the tenant routes are under `PATH_ROUTES`, and the
+/// rebased URLs drop it.
+#[derive(Debug, PartialEq, Eq)]
+struct Root {
+    url: String,
+    drops_path_routes: bool,
 }
 
-fn rebase_onto(url: &str, origin: &str, domain: &Domain) -> String {
+/// Moves a URL on the application's origin to the tenant's root. A URL on a different host,
+/// such as `https://example.com/x`, stays as it is.
+async fn rebase(url: String) -> Result<String> {
+    let origin = laravel::url::to("/");
+    let origin = origin.trim_end_matches('/');
+    let root = root(origin).await?;
+    Ok(rebase_onto(&url, origin, &root))
+}
+
+fn rebase_onto(url: &str, origin: &str, root: &Root) -> String {
     // The origin must end at a path, query, or fragment: `http://localhost` is not the origin of
     // `http://localhost.evil.com/x`.
     let Some(rest) = url
@@ -91,22 +106,37 @@ fn rebase_onto(url: &str, origin: &str, domain: &Domain) -> String {
     else {
         return url.to_owned();
     };
-    let scheme = origin.split_once("://").map_or("https", |(scheme, _)| scheme);
+    let rest = if root.drops_path_routes {
+        strip_path_routes(rest)
+    } else {
+        rest
+    };
 
-    format!("{scheme}://{domain}{rest}")
+    format!("{}{rest}", root.url)
 }
 
-async fn domain() -> Result<Domain> {
+async fn root(origin: &str) -> Result<Root> {
     let context = current()?;
-    if let Some(domain) = context.domain() {
-        return Ok(domain.clone());
-    }
+    let scheme = origin.split_once("://").map_or("https", |(scheme, _)| scheme);
+    let prefix = &config().path_prefix;
+    let path = |host: &str| Root {
+        url: format!("{host}{prefix}{}", context.id()),
+        drops_path_routes: true,
+    };
+    let domain = |domain: &crate::Domain| Root {
+        url: format!("{scheme}://{domain}"),
+        drops_path_routes: !prefix.is_empty(),
+    };
 
-    context
-        .tenant()
-        .primary_domain()
-        .await?
-        .ok_or_else(|| Error::Misconfigured(format!("tenant `{}` has no domain", context.id())))
+    match context.entry() {
+        Some(Entry::Domain(host)) => Ok(domain(host)),
+        Some(Entry::Path(host)) => Ok(path(&format!("{scheme}://{host}"))),
+        None => match context.tenant().primary_domain().await? {
+            Some(host) => Ok(domain(&host)),
+            None if !prefix.is_empty() => Ok(path(origin)),
+            None => Err(Error::Misconfigured(format!("tenant `{}` has no domain", context.id()))),
+        },
+    }
 }
 
 #[cfg(test)]
@@ -114,7 +144,59 @@ mod tests {
     use super::*;
 
     fn rebase(url: &str, origin: &str, domain: &str) -> String {
-        rebase_onto(url, origin, &Domain::parse(domain).unwrap())
+        let scheme = origin.split_once("://").map_or("https", |(scheme, _)| scheme);
+        let domain = crate::Domain::parse(domain).unwrap();
+        rebase_onto(
+            url,
+            origin,
+            &Root {
+                url: format!("{scheme}://{domain}"),
+                drops_path_routes: false,
+            },
+        )
+    }
+
+    fn rebase_path(url: &str) -> String {
+        rebase_onto(
+            url,
+            "https://example.com",
+            &Root {
+                url: "https://example.com/@acme".to_owned(),
+                drops_path_routes: true,
+            },
+        )
+    }
+
+    #[test]
+    fn urls_move_under_the_tenant_path_without_the_internal_prefix() {
+        for (url, expected) in [
+            ("https://example.com", "https://example.com/@acme"),
+            ("https://example.com/", "https://example.com/@acme/"),
+            ("https://example.com/invoices/7", "https://example.com/@acme/invoices/7"),
+            ("https://example.com/_tenancy", "https://example.com/@acme"),
+            (
+                "https://example.com/_tenancy/invoices/7?a=1#f",
+                "https://example.com/@acme/invoices/7?a=1#f",
+            ),
+            ("https://example.com/_tenancy?a=1", "https://example.com/@acme?a=1"),
+            // Only the internal prefix itself, not a path that starts like it.
+            (
+                "https://example.com/_tenancyx/7",
+                "https://example.com/@acme/_tenancyx/7",
+            ),
+            (
+                "https://example.com/x/_tenancy/7",
+                "https://example.com/@acme/x/_tenancy/7",
+            ),
+            // Other hosts stay.
+            (
+                "https://example.com.evil.test/_tenancy/7",
+                "https://example.com.evil.test/_tenancy/7",
+            ),
+            ("https://other.test/_tenancy/7", "https://other.test/_tenancy/7"),
+        ] {
+            assert_eq!(rebase_path(url), expected, "{url}");
+        }
     }
 
     #[test]

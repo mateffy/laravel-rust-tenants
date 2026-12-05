@@ -54,7 +54,8 @@
   .btn:active, .nav-links a:active { transform: translate(6px, 6px); box-shadow: none; }
 
   /* hero */
-  .hero { padding: 40px 0 80px; }
+  /* The hero spans the full width; the nav and the sections stay in .wrap. */
+  .hero { padding: 40px clamp(16px, 4vw, 64px) 80px; }
   .hero-top { border-bottom: var(--line); padding-bottom: 40px; margin-bottom: 40px; }
   .tags { display: flex; flex-wrap: wrap; gap: 10px; margin-bottom: 28px; }
   .sticker { display: inline-block; font: 700 13px/1 "Space Mono", monospace; text-transform: uppercase; letter-spacing: .04em; border: var(--line); padding: 7px 10px; box-shadow: 3px 3px 0 var(--ink); }
@@ -63,10 +64,10 @@
   .sticker.white { background: var(--white); }
   h1 {
     margin: 0;
-    max-width: 15ch;
-    font-size: clamp(44px, 8.4vw, 108px);
-    line-height: 1.12;
-    letter-spacing: -.045em;
+    max-width: 768px;
+    font-size: 48px;
+    line-height: 1.15;
+    letter-spacing: -.025em;
     font-weight: 700;
     text-wrap: balance;
   }
@@ -82,6 +83,7 @@
   h1 .nowrap, h1 .laravel { white-space: nowrap; }
   h1 .laravel { color: #ff2d20; }
   h1 .laravel svg { width: .74em; height: .74em; vertical-align: -.02em; margin-right: .08em; }
+  @media (min-width: 640px) { h1 { font-size: 60px; } }
   .hero-bottom { display: grid; grid-template-columns: minmax(0, 5fr) minmax(0, 6fr); gap: 48px; align-items: start; }
   .hero-bottom > * { min-width: 0; }
   .lead { font-size: 21px; line-height: 1.5; margin: 0 0 30px; max-width: 28em; }
@@ -92,6 +94,8 @@
   .window-bar span { width: 12px; height: 12px; border: 2px solid var(--ink); background: var(--white); }
   .window-bar span:nth-child(1) { background: var(--red); }
   .window-bar span:nth-child(2) { background: var(--yellow); }
+  .window-bar span { flex: none; }
+  .window-bar b { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   .window-bar span:nth-child(3) { background: var(--green); }
   .window-bar b { margin-left: 8px; }
   pre { margin: 0; padding: 20px; color: #f4f1e8; font-size: 14px; line-height: 1.7; overflow-x: auto; }
@@ -247,8 +251,8 @@
     .lead { font-size: 18px; }
     .hero { padding-top: 16px; }
     .hero-top { padding-bottom: 28px; margin-bottom: 28px; }
-    h1 { letter-spacing: -.035em; }
     h1 .hl { box-shadow: 4px 4px 0 var(--ink); border-width: 2px; }
+    h1 .nowrap { white-space: normal; }
     pre { font-size: 12px; }
     .doc { padding: 18px; }
     .doc h3 { font-size: 22px; }
@@ -269,6 +273,7 @@
       <a href="https://github.com/mateffy/laravel-rust-tenants">GitHub</a>
     </div>
   </nav>
+</div>
 
   <header class="hero">
     <div class="hero-top">
@@ -277,7 +282,7 @@
         <span class="sticker blue">PostgreSQL · MySQL · SQLite</span>
         <span class="sticker white">v0.1 prototype</span>
       </div>
-      <h1><span class="hl">Isolated databases</span> for&nbsp;your&nbsp;tenants, <span class="nowrap">one <span class="laravel"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M23.642 5.43a.364.364 0 01.014.1v5.149c0 .135-.073.26-.189.326l-4.323 2.49v4.934a.378.378 0 01-.188.326L9.93 23.949a.316.316 0 01-.066.027c-.008.002-.016.008-.024.01a.348.348 0 01-.192 0c-.011-.002-.02-.008-.03-.012-.02-.008-.042-.014-.062-.025L.533 18.755a.376.376 0 01-.189-.326V2.974c0-.033.005-.066.014-.098.003-.012.01-.02.014-.032a.369.369 0 01.023-.058c.004-.013.015-.022.023-.033l.033-.045c.012-.01.025-.018.037-.027.014-.012.027-.024.041-.034H.53L5.043.05a.375.375 0 01.375 0L9.93 2.647h.002c.015.01.027.021.04.033l.038.027c.013.014.02.03.033.045.008.011.02.021.025.033.01.02.017.038.024.058.003.011.01.021.013.032.01.031.014.064.014.098v9.652l3.76-2.164V5.527c0-.033.004-.066.013-.098.003-.01.01-.02.013-.032a.487.487 0 01.024-.059c.007-.012.018-.02.025-.033.012-.015.021-.03.033-.043.012-.012.025-.02.037-.028.014-.01.026-.023.041-.032h.001l4.513-2.598a.375.375 0 01.375 0l4.513 2.598c.016.01.027.021.042.031.012.01.025.018.036.028.013.014.022.03.034.044.008.012.019.021.024.033.011.02.018.04.024.06.006.01.012.021.015.032zm-.74 5.032V6.179l-1.578.908-2.182 1.256v4.283zm-4.51 7.75v-4.287l-2.147 1.225-6.126 3.498v4.325zM1.093 3.624v14.588l8.273 4.761v-4.325l-4.322-2.445-.002-.003H5.04c-.014-.01-.025-.021-.04-.031-.011-.01-.024-.018-.035-.027l-.001-.002c-.013-.012-.021-.025-.031-.04-.01-.011-.021-.022-.028-.036h-.002c-.008-.014-.013-.031-.02-.047-.006-.016-.014-.027-.018-.043a.49.49 0 01-.008-.057c-.002-.014-.006-.027-.006-.041V5.789l-2.18-1.257zM5.23.81L1.47 2.974l3.76 2.164 3.758-2.164zm1.956 13.505l2.182-1.256V3.624l-1.58.91-2.182 1.255v9.435zm11.581-10.95l-3.76 2.163 3.76 2.163 3.759-2.164zm-.376 4.978L16.21 7.087 14.63 6.18v4.283l2.182 1.256 1.58.908zm-8.65 9.654l5.514-3.148 2.756-1.572-3.757-2.163-4.323 2.489-3.941 2.27z"/></svg>Laravel</span> app.</span></h1>
+      <h1><span class="hl">Isolated databases</span> for your tenants, <span class="nowrap">one <span class="laravel"><svg viewBox="0 0 24 24" aria-hidden="true"><path fill="currentColor" d="M23.642 5.43a.364.364 0 01.014.1v5.149c0 .135-.073.26-.189.326l-4.323 2.49v4.934a.378.378 0 01-.188.326L9.93 23.949a.316.316 0 01-.066.027c-.008.002-.016.008-.024.01a.348.348 0 01-.192 0c-.011-.002-.02-.008-.03-.012-.02-.008-.042-.014-.062-.025L.533 18.755a.376.376 0 01-.189-.326V2.974c0-.033.005-.066.014-.098.003-.012.01-.02.014-.032a.369.369 0 01.023-.058c.004-.013.015-.022.023-.033l.033-.045c.012-.01.025-.018.037-.027.014-.012.027-.024.041-.034H.53L5.043.05a.375.375 0 01.375 0L9.93 2.647h.002c.015.01.027.021.04.033l.038.027c.013.014.02.03.033.045.008.011.02.021.025.033.01.02.017.038.024.058.003.011.01.021.013.032.01.031.014.064.014.098v9.652l3.76-2.164V5.527c0-.033.004-.066.013-.098.003-.01.01-.02.013-.032a.487.487 0 01.024-.059c.007-.012.018-.02.025-.033.012-.015.021-.03.033-.043.012-.012.025-.02.037-.028.014-.01.026-.023.041-.032h.001l4.513-2.598a.375.375 0 01.375 0l4.513 2.598c.016.01.027.021.042.031.012.01.025.018.036.028.013.014.022.03.034.044.008.012.019.021.024.033.011.02.018.04.024.06.006.01.012.021.015.032zm-.74 5.032V6.179l-1.578.908-2.182 1.256v4.283zm-4.51 7.75v-4.287l-2.147 1.225-6.126 3.498v4.325zM1.093 3.624v14.588l8.273 4.761v-4.325l-4.322-2.445-.002-.003H5.04c-.014-.01-.025-.021-.04-.031-.011-.01-.024-.018-.035-.027l-.001-.002c-.013-.012-.021-.025-.031-.04-.01-.011-.021-.022-.028-.036h-.002c-.008-.014-.013-.031-.02-.047-.006-.016-.014-.027-.018-.043a.49.49 0 01-.008-.057c-.002-.014-.006-.027-.006-.041V5.789l-2.18-1.257zM5.23.81L1.47 2.974l3.76 2.164 3.758-2.164zm1.956 13.505l2.182-1.256V3.624l-1.58.91-2.182 1.255v9.435zm11.581-10.95l-3.76 2.163 3.76 2.163 3.759-2.164zm-.376 4.978L16.21 7.087 14.63 6.18v4.283l2.182 1.256 1.58.908zm-8.65 9.654l5.514-3.148 2.756-1.572-3.757-2.163-4.323 2.489-3.941 2.27z"/></svg>Laravel</span> app.</span></h1>
     </div>
     <div class="hero-bottom">
       <div class="hero-copy">
@@ -312,7 +317,6 @@ tenancy::<span class="f">central</span>(<span class="k">async</span> {
     </div>
     </div>
   </header>
-</div>
 
 <section id="build">
   <div class="wrap">
@@ -531,6 +535,8 @@ providers.<span class="f">add</span>(TenancyServiceProvider::<span class="f">new
         <a href="#d-config">Configuration</a>
         <a href="#d-databases">Databases</a>
         <a href="#d-identify">Identify tenants</a>
+        <a href="#d-identify-path">&nbsp;&nbsp;By path</a>
+        <a href="#d-identify-own">&nbsp;&nbsp;In your own way</a>
         <a href="#d-current">The current tenant</a>
         <a href="#d-run">Run code as a tenant</a>
         <a href="#d-central">Central data</a>
@@ -625,10 +631,21 @@ laravel-tenants = { version = "0.1", default-features = false, features = ["sqli
 
         <article class="doc" id="d-identify">
           <h3>Identify tenants</h3>
-          <p>Three route middleware find the tenant from the host of the request.</p>
+          <p>Identification finds the tenant of a request. Isolation does not change with it: whichever way you identify the tenant, the request runs in a tenant scope, and its queries go to the tenant's database only.</p>
           <div class="table-wrap small">
             <table>
-              <thead><tr><th>Middleware</th><th>Tenant host</th><th>Central host</th><th>Unknown host</th></tr></thead>
+              <thead><tr><th>Way</th><th>Tenant URL</th><th>Use it when</th></tr></thead>
+              <tbody>
+                <tr><td><a href="#d-identify-host">By host</a> (default)</td><td><code>acme.yourapp.com/invoices</code></td><td>Each tenant can have its own subdomain or domain. Subdomains need wildcard DNS and a wildcard certificate.</td></tr>
+                <tr><td><a href="#d-identify-path">By path</a></td><td><code>yourapp.com/@acme/invoices</code></td><td>All tenants share one domain. For example, your host has no wildcard domains.</td></tr>
+                <tr><td><a href="#d-identify-own">In your own way</a></td><td>anything</td><td>The request names the tenant in a different way: an API key, a header, or a claim in a token.</td></tr>
+              </tbody>
+            </table>
+          </div>
+          <p>You can use more than one way in one application. Three route middleware decide which routes run as a tenant:</p>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Middleware</th><th>Tenant host or path</th><th>Central host</th><th>Unknown host</th></tr></thead>
               <tbody>
                 <tr><td><code>require_tenant</code></td><td>Runs as the tenant</td><td>404</td><td>404</td></tr>
                 <tr><td><code>optional_tenant</code></td><td>Runs as the tenant</td><td>Runs without a tenant</td><td>Runs without a tenant</td></tr>
@@ -651,13 +668,86 @@ route.middleware(optional_tenant).group(|route| {
     route.get("/imprint", imprint::show);
 });</pre></div>
           <ul class="facts">
+            <li>A tenant that is not ready gets 503. A tenant path with a tenant that is not in the registry gets 404.</li>
+            <li>The middleware binds each session to its tenant, or to the central app. If a request sends the session of tenant A to tenant B, the session is emptied and gets a new ID before the handler runs.</li>
+            <li>The middleware adds <code>tenant=&lt;id&gt;</code> to the log context of the request.</li>
+          </ul>
+        </article>
+
+        <article class="doc" id="d-identify-host">
+          <h3>By host</h3>
+          <p>Host identification is the default and needs no setup. Each domain in the registry belongs to one tenant. Add domains with <code>NewTenant::domain</code> or <code>Tenant::add_domain</code>. The hosts in <code>TENANCY_CENTRAL_DOMAINS</code> are central.</p>
+          <ul class="facts">
             <li>The crate compares the full host. <code>xacme.yourapp.com</code> does not match <code>acme.yourapp.com</code>.</li>
             <li>The crate ignores the letter case, one trailing dot, and the ports 80 and 443. It compares all other ports.</li>
             <li>IPv4 addresses work as domains, with or without a port. IPv6 addresses do not.</li>
             <li>The crate reads only the <code>Host</code> header. It ignores <code>X-Forwarded-Host</code> and <code>Forwarded</code>, unless you trust the proxy.</li>
-            <li>The middleware binds each session to its tenant, or to the central app. If a request sends the session of tenant A to a different host, the session is emptied and gets a new ID before the handler runs.</li>
-            <li>If the tenant is not ready, the response is 503.</li>
-            <li>The middleware adds <code>tenant=&lt;id&gt;</code> to the log context of the request.</li>
+            <li>The crate caches <code>host → tenant id</code> for <code>TENANCY_RESOLVER_TTL_SECONDS</code>. It never caches tenant rows.</li>
+          </ul>
+        </article>
+
+        <article class="doc" id="d-identify-path">
+          <h3>By path</h3>
+          <p>Path identification puts tenants on the central domain, such as <code>yourapp.com/@acme/invoices</code>. Do these three steps:</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>.env, src/app.rs, src/routes/web.rs</b></div><pre class="hl-rust">// 1. .env
+TENANCY_PATH_PREFIX=/@
+
+// 2. src/app.rs: the global middleware
+.with_middleware(|middleware, _| {
+    middleware.append(tenancy::middleware::identify_by_path);
+})
+
+// 3. src/routes/web.rs: tenant routes under PATH_ROUTES
+route.prefix(PATH_ROUTES).middleware(require_tenant).group(|route| {
+    route.get("/", dashboard::index);         // yourapp.com/@acme
+    route.get("/invoices", invoices::index);  // yourapp.com/@acme/invoices
+});
+route.middleware(central_only).group(|route| {
+    route.get("/", home::show);               // yourapp.com
+});</pre></div>
+          <p>For <code>GET yourapp.com/@acme/invoices</code>, <code>identify_by_path</code> reads the tenant id <code>acme</code>. It changes the path that the router sees to <code>/_tenancy/invoices</code>, so the router finds the tenant route. Then <code>require_tenant</code> runs the route as <code>acme</code>. The request keeps its URL: <code>request.path()</code> and the Inertia page URL show <code>/@acme/invoices</code>.</p>
+          <div class="table-wrap small">
+            <table>
+              <thead><tr><th>Prefix</th><th>Tenant URL</th></tr></thead>
+              <tbody>
+                <tr><td><code>/@</code></td><td><code>yourapp.com/@acme/invoices</code></td></tr>
+                <tr><td><code>/t/</code></td><td><code>yourapp.com/t/acme/invoices</code></td></tr>
+                <tr><td><code>/workspaces/</code></td><td><code>yourapp.com/workspaces/acme/invoices</code></td></tr>
+              </tbody>
+            </table>
+          </div>
+          <ul class="facts">
+            <li>The last character of the prefix must be a character that no tenant id has, such as <code>/</code> or <code>@</code>. Thus a tenant path can never look like a central path. The application does not boot with a prefix such as <code>/t</code> or <code>/</code>.</li>
+            <li>There is no prefix <code>/</code>. With it, a sign-up with the id <code>pricing</code> or <code>login</code> would take over a central page.</li>
+            <li>A tenant id that is not valid, a tenant that is not in the registry, and the internal path <code>/_tenancy</code> itself get 404.</li>
+            <li><code>tenancy::url</code> builds URLs under the tenant path. Relative redirects, such as <code>/login</code>, and redirects to tenant routes stay in the tenant. Write the links in your frontend under the tenant path too.</li>
+            <li>All tenants share one session cookie. A user who opens a second tenant gets a fresh session.</li>
+            <li>The tenant routes also answer on tenant domains, at every path. Thus a tenant can have a path and a domain at the same time.</li>
+          </ul>
+        </article>
+
+        <article class="doc" id="d-identify-own">
+          <h3>In your own way</h3>
+          <p>For an API key, a header from a trusted service, or a claim in a token, write your own middleware. When it knows the tenant, it calls <code>run_as</code>. <code>run_as</code> does the same steps as <code>require_tenant</code>: 503 for a tenant that is not ready, the session check, the tenant scope, URLs on the host of the request, and the log context.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/http/middleware/tenant_from_api_key.rs</b></div><pre class="hl-rust">#[middleware]
+pub async fn tenant_from_api_key(request: Request, next: Next) -> laravel::Result&lt;Response&gt; {
+    let Some(key) = request.bearer_token() else {
+        laravel::abort!(401)
+    };
+    // ApiKey: your central model, with a hash of each key.
+    let Some(api_key) = ApiKey::find_by_hash(&amp;ApiKey::hash(key)).await? else {
+        laravel::abort!(401)
+    };
+    let Some(tenant) = Tenant::find(&amp;TenantId::new(&amp;api_key.tenant_id)?).await? else {
+        laravel::abort!(401)
+    };
+    tenancy::middleware::run_as(tenant, request, next).await
+}</pre></div>
+          <ul class="facts">
+            <li>Your middleware decides who can name which tenant. <code>run_as</code> does not check it. Do not trust a tenant header alone: any client can set a header.</li>
+            <li>Answer an unknown tenant with an error. Do not continue without a tenant.</li>
+            <li>Load the tenant with <code>Tenant::find</code> for each request.</li>
+            <li>A "current workspace" in the session does not work: a change of tenant empties the session. Put the tenant in the URL instead.</li>
           </ul>
         </article>
 
@@ -1021,7 +1111,7 @@ async fn properties_are_per_tenant(app: Application) {
       </div>
     </div>
     <div class="facts-row">
-      <span class="sticker yellow">157 tests</span>
+      <span class="sticker yellow">176 tests</span>
       <span class="sticker blue">SQLite · PostgreSQL · MySQL · MariaDB</span>
       <span class="sticker green">100&nbsp;% line coverage</span>
       <span class="sticker pink">Real databases, no mocks</span>
@@ -1087,7 +1177,7 @@ async fn properties_are_per_tenant(app: Application) {
   <div class="wrap">
     <span class="label">Status</span>
     <h2>Prototype status</h2>
-    <p class="intro">The requirements come from an application with more than 40 tenants. The same 157 tests run on SQLite, PostgreSQL, and MySQL, with 100&nbsp;% line coverage.</p>
+    <p class="intro">The requirements come from an application with more than 40 tenants. The same 176 tests run on SQLite, PostgreSQL, and MySQL, with 100&nbsp;% line coverage.</p>
     <div class="status">
       <div class="card done">
         <h3>Tested</h3>
@@ -1097,7 +1187,7 @@ async fn properties_are_per_tenant(app: Application) {
           <li>Queries without a tenant</li>
           <li>Concurrent scopes on one thread and on 8 threads</li>
           <li>Attacks on hosts, sessions, and spawned tasks</li>
-          <li>Tenant identification from the host</li>
+          <li>Tenant identification from the host and from the path</li>
           <li>Queued jobs, cache, URLs, and spawned tasks</li>
           <li>Tenant creation, copies, and tenant migrations</li>
           <li>Configuration checks at boot</li>

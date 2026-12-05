@@ -77,6 +77,9 @@ pub(crate) fn misconfigurations(config: &Config) -> Vec<String> {
     if let Err(error) = Adapter::for_url(&tenancy.database_server) {
         problems.push(error.to_string());
     }
+    if let Some(problem) = path_prefix_problem(&tenancy.path_prefix) {
+        problems.push(problem);
+    }
     let filesystems = config.section::<Filesystems>();
     if !filesystems.disks.contains_key(&tenancy.disk) {
         problems.push(format!(
@@ -128,6 +131,27 @@ pub(crate) fn misconfigurations(config: &Config) -> Vec<String> {
     }
 
     problems
+}
+
+/// Why `prefix` can't start tenant paths. A prefix must not end in a character of a tenant id:
+/// with `/t`, the central page `/terms` would be the path of tenant `erms`.
+fn path_prefix_problem(prefix: &str) -> Option<String> {
+    if prefix.is_empty() {
+        return None;
+    }
+    let last = prefix.chars().last().unwrap_or('/');
+    let valid = prefix.starts_with('/')
+        && prefix.len() > 1
+        && !last.is_ascii_alphanumeric()
+        && last != '-'
+        && !prefix.contains(['?', '#', '%', '\\', ' '])
+        && !prefix.chars().any(char::is_control)
+        && !prefix.starts_with(crate::middleware::PATH_ROUTES);
+    (!valid).then(|| {
+        format!(
+            "TENANCY_PATH_PREFIX `{prefix}` must start with `/`, end in a character that no tenant id has (such as `/` or `@`), and hold no `?`, `#`, `%`, `\\`, or spaces"
+        )
+    })
 }
 
 /// List every tenant with its status and domains.

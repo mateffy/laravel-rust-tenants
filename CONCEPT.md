@@ -93,6 +93,7 @@ Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRI
 |---|---|
 | `src/id.rs`, `src/url.rs`, `src/database.rs` | id, domain, URL, and database-name parsing: spellings, lookalikes, injection, length limits |
 | `identification.rs` | host spoofing, forwarded headers, session replay across tenants, 503/500 states, resolver cache staleness, panics, concurrent requests, jobs |
+| `paths.rs` | tenant paths: lookalike and encoded ids, the internal route prefix, tenant hosts, redirects and URLs that leave the tenant, signed URLs on other tenant paths, sessions, custom identification |
 | `scoping.rs` | nesting, `join!` interleaving, cancellation, panics, unpolled futures, every spawn kind, transactions across tenants, cache key collisions |
 | `threads.rs` | the same on an 8-thread runtime, with tasks that move between threads, and concurrent requests |
 | `provisioning.rs` | name collisions, adopting the central database, races on ids and domains, rollbacks, rejected registry writes, deleting with open sessions |
@@ -100,7 +101,7 @@ Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRI
 
 ## 8. Prototype status (2026-12-04)
 
-**Built and tested** on SQLite, Postgres 17, MySQL 8.4, and MariaDB 11: 157 tests (23 unit, 134 integration) pass on each, line coverage is 100 % across the three main drivers, clippy is clean, and a full run leaves no tenant databases behind.
+**Built and tested** on SQLite, Postgres 17, MySQL 8.4, and MariaDB 11: 176 tests (26 unit, 150 integration) pass on each, line coverage is 100 % across the three main drivers, clippy is clean, and a full run leaves no tenant databases behind.
 
 **Learned while building:**
 
@@ -135,4 +136,4 @@ Done since the first prototype: a database user for each tenant, the database ch
 
 ## 9. Out of scope
 
-Resource syncing, subdomain/path/header identification, single-database mode, Redis prefixing. Single-database mode with Postgres RLS can come later behind the same `context` API.
+Resource syncing, single-database mode, Redis prefixing. Identification is by host, or by path on the central domain (`TENANCY_PATH_PREFIX`); other schemes call `middleware::run_as` from the application's own middleware. Single-database mode with Postgres RLS can come later behind the same `context` API.

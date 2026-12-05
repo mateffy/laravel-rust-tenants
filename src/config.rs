@@ -36,6 +36,11 @@ pub struct TenancyConfig {
     /// Hosts that serve the central app rather than a tenant.
     #[env("TENANCY_CENTRAL_DOMAINS", separator = ",")]
     pub central_domains: Vec<String>,
+    /// The path that starts tenant URLs on the central domains, such as `/@` for
+    /// `example.com/@acme/invoices`. Empty means tenants are identified by host only. Requires the
+    /// global `tenancy::middleware::identify_by_path`.
+    #[env("TENANCY_PATH_PREFIX", default = "")]
+    pub path_prefix: String,
     /// How long a resolved `host → tenant id` stays cached.
     #[env("TENANCY_RESOLVER_TTL_SECONDS", default = 60)]
     pub resolver_ttl_seconds: u64,

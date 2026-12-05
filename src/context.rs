@@ -15,12 +15,22 @@ tokio::task_local! {
 /// crate's task-local. This map lets the tenant follow its connection there.
 static BY_CONNECTION: LazyLock<Mutex<HashMap<String, Arc<TenantContext>>>> = LazyLock::new(Default::default);
 
+/// How a request named its tenant.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Entry {
+    /// The host of the request is a domain of the tenant.
+    Domain(Domain),
+    /// The path of the request starts with the tenant prefix and the tenant id, on this central
+    /// domain.
+    Path(Domain),
+}
+
 /// The tenant a scope runs for. Immutable: entering another tenant creates a new, nested scope.
 #[derive(Debug)]
 pub struct TenantContext {
     tenant: Tenant,
     connection: String,
-    domain: Option<Domain>,
+    entry: Option<Entry>,
     /// Keeps the pool open while the scope, or a task spawned with `tenancy::spawn`, runs.
     _lease: Option<pools::Lease>,
 }
@@ -41,9 +51,18 @@ impl TenantContext {
         &self.connection
     }
 
-    /// The domain the current request arrived on, if the scope was entered by identification.
+    /// The tenant domain the current request arrived on, if the scope was entered by host
+    /// identification. `None` for path identification, where the host is a central domain.
     pub fn domain(&self) -> Option<&Domain> {
-        self.domain.as_ref()
+        match &self.entry {
+            Some(Entry::Domain(domain)) => Some(domain),
+            _ => None,
+        }
+    }
+
+    /// How the current request named the tenant, if the scope was entered by identification.
+    pub(crate) fn entry(&self) -> Option<&Entry> {
+        self.entry.as_ref()
     }
 }
 
@@ -97,15 +116,15 @@ where
     laravel::task::spawn(scope(tenant, future))
 }
 
-pub(crate) fn enter(tenant: &Tenant, domain: Option<Domain>) -> Result<Arc<TenantContext>> {
+pub(crate) fn enter(tenant: &Tenant, entry: Option<Entry>) -> Result<Arc<TenantContext>> {
     tenant.ensure_ready()?;
     let lease = pools::lease(tenant)?;
     let connection = lease.connection().to_owned();
-    let context = |domain, lease| {
+    let context = |entry, lease| {
         Arc::new(TenantContext {
             tenant: tenant.clone(),
             connection: connection.clone(),
-            domain,
+            entry,
             _lease: lease,
         })
     };
@@ -115,7 +134,7 @@ pub(crate) fn enter(tenant: &Tenant, domain: Option<Domain>) -> Result<Arc<Tenan
         .expect("tenant contexts")
         .insert(connection.clone(), context(None, None));
 
-    Ok(context(domain, Some(lease)))
+    Ok(context(entry, Some(lease)))
 }
 
 pub(crate) fn scope<F: Future>(context: Option<Arc<TenantContext>>, future: F) -> impl Future<Output = F::Output> {

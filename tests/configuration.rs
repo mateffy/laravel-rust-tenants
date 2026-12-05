@@ -197,3 +197,32 @@ async fn a_tenant_disk_that_is_not_configured_stops_the_app_from_booting() {
         "{error}"
     );
 }
+
+#[laravel::test]
+async fn a_path_prefix_that_could_swallow_central_paths_stops_the_app_from_booting() {
+    for prefix in [
+        "@",
+        "/",
+        "/t",
+        "/t-",
+        "/workspaces/a",
+        "/@?",
+        "/@#",
+        "/%40",
+        "/ @",
+        "/_tenancy/",
+        "/\\",
+    ] {
+        let error = boot(common::configure().with_env("TENANCY_PATH_PREFIX", prefix))
+            .await
+            .expect_err(prefix);
+        assert!(error.contains("TENANCY_PATH_PREFIX"), "{prefix}: {error}");
+    }
+    for prefix in ["", "/@", "/t/", "/~", "/workspaces/", "/w:"] {
+        assert_eq!(
+            boot(common::configure().with_env("TENANCY_PATH_PREFIX", prefix)).await,
+            Ok(()),
+            "{prefix}"
+        );
+    }
+}
