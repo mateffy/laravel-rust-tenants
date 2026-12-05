@@ -17,7 +17,10 @@
  *   request. Without it, Laravel's session, and with it the CSRF check and login, would not work.
  */
 const COOKIE_CACHE = 'wasmer-demo-cookies';
-const COOKIE_KEY = '/.wasmer/cookie-jar';
+// The host document of the SDK. The SDK asks for /.wasmer/host.html; vite.config.js changes that,
+// because GitHub Pages doesn't deploy a folder whose name starts with a dot.
+const HOST_PATH = '/wasmer-host/';
+const COOKIE_KEY = '/wasmer-host/cookie-jar';
 let cookieJar;
 
 async function loadCookies() {
@@ -113,7 +116,7 @@ function recoverRoute() {
 }
 async function discoverRoute() {
     const clients = await scope.clients.matchAll({ type: 'window', includeUncontrolled: true });
-    const hosts = clients.filter((client) => new URL(client.url).pathname === '/.wasmer/host.html');
+    const hosts = clients.filter((client) => new URL(client.url).pathname === `${HOST_PATH}host.html`);
     await Promise.all(
         hosts.map(
             (client) =>
@@ -149,7 +152,7 @@ scope.addEventListener('fetch', (event) => {
     if (url.origin !== scope.location.origin) return;
     // The host document and its script. The document is nested in the isolated demo page, so it
     // needs the isolation headers too.
-    if (url.pathname.startsWith('/.wasmer/')) {
+    if (url.pathname.startsWith(HOST_PATH)) {
         if (request.mode === 'navigate') event.respondWith(fetch(request).then(isolated));
         return;
     }
@@ -170,7 +173,7 @@ scope.addEventListener('fetch', (event) => {
             // Requests from the app's document, which is the only nested document of the site.
             const client = event.clientId ? await scope.clients.get(event.clientId) : undefined;
             const fromApp =
-                client?.frameType === 'nested' && !new URL(client.url).pathname.startsWith('/.wasmer/');
+                client?.frameType === 'nested' && !new URL(client.url).pathname.startsWith(HOST_PATH);
             if (fromApp) return toGuest(request, url);
             // The runtime's Web Workers need the isolation headers too, to share memory with the page.
             const response = await fetch(request);
