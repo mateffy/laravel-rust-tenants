@@ -574,7 +574,7 @@ providers.<span class="f">add</span>(TenancyServiceProvider::<span class="f">new
   <div class="wrap">
     <span class="label">Live demo</span>
     <h2>Try a multi-tenant app, in your browser</h2>
-    <p class="intro">The demo is a small Laravel Rust app built with this crate. It runs completely in your browser tab: the HTTP server, the central database, and one SQLite database for each workspace. Nothing goes to a server after the page loads.</p>
+    <p class="intro">The demo is a small Laravel Rust app built with this crate. It runs directly in your browser: the HTTP server, the central database, and one SQLite database for each workspace. Nothing goes to a server after the page loads.</p>
     <div class="demo-grid">
       <article class="feature f-yellow">
         <h3>What you can do</h3>
@@ -587,10 +587,10 @@ providers.<span class="f">add</span>(TenancyServiceProvider::<span class="f">new
         <div class="actions">
           <a class="btn" href="/demo/">Open the live demo</a>
         </div>
-        <p class="demo-note">Experimental. It downloads about 25 MB and needs a current Chrome, Edge, or Firefox. The data stays in the tab; a reload starts with new databases. Shared links open in the same browser while the demo tab is open.</p>
+        <p class="demo-note">Experimental. It downloads about 25 MB and needs a current Chrome, Edge, or Firefox. The data stays in your browser; a reload starts with new databases. Shared links open in the same browser while the demo is open.</p>
       </article>
       <article class="feature">
-        <h3>How it runs in a tab</h3>
+        <h3>How it runs in the browser</h3>
         <ol class="demo-list">
           <li>The app is compiled to <a href="https://wasix.org">WASIX</a>, a WebAssembly target with threads, sockets, and files. Laravel Rust itself is unchanged.</li>
           <li>The <a href="https://www.npmjs.com/package/@wasmer/sdk">Wasmer SDK</a> runs the binary in a sandbox. The page runs the migrations and the seeder, then starts the HTTP server in it.</li>
