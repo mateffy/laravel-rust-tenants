@@ -44,25 +44,53 @@ fn url(tenant: &Tenant) -> String {
     }
 }
 
-/// Whether a connection with `url` can read the `table` table. Each call gets its own pool.
+/// Whether a connection with `url` can read `table`, which may name its schema. Each call gets
+/// its own pool.
 async fn can_read(url: &str, table: &str) -> bool {
     let name = format!("probe:{}", unique_id("probe"));
     let mut connection = ConnectionConfig::new(url);
     connection.acquire_timeout = Duration::from_secs(2).into();
     connection.max_connections = 1;
     db::manager().add_connection(name.clone(), connection);
-    let read = db::table(table).connection(name.as_str()).count().await.is_ok();
+    let read = db::connection(&name)
+        .unwrap()
+        .query(db::sqlx::AssertSqlSafe(format!("SELECT COUNT(*) FROM {table}")))
+        .select()
+        .await
+        .is_ok();
     db::manager().remove_connection(&name);
     read
+}
+
+/// Whether `tenant`'s credentials can read `table` in the database `target`, or, with a schema
+/// for each tenant, in the schema `target`.
+async fn can_reach(tenant: &Tenant, target: &str, table: &str) -> bool {
+    let url = url(tenant);
+    if driver() == TestDriver::PostgresSchemas {
+        can_read(&url, &format!("\"{target}\".{table}")).await
+    } else {
+        can_read(&url.replace(&tenant.database_name(), target), table).await
+    }
+}
+
+/// Where the central tables are: their database, or the `public` schema of the shared database.
+fn central() -> &'static str {
+    if driver() == TestDriver::PostgresSchemas {
+        "public"
+    } else {
+        common::CENTRAL_DATABASE
+    }
 }
 
 async fn user_exists(user: &str) -> bool {
     let maintenance = db::connection("maintenance").unwrap();
     let found: Option<i64> = match driver() {
-        TestDriver::Postgres => db::query!(maintenance, "SELECT 1::bigint FROM pg_roles WHERE rolname = {user}")
-            .scalar()
-            .await
-            .unwrap(),
+        TestDriver::Postgres | TestDriver::PostgresSchemas => {
+            db::query!(maintenance, "SELECT 1::bigint FROM pg_roles WHERE rolname = {user}")
+                .scalar()
+                .await
+                .unwrap()
+        }
         _ => db::query!(maintenance, "SELECT 1 FROM mysql.user WHERE user = {user}")
             .scalar()
             .await
@@ -89,8 +117,12 @@ async fn each_tenant_reaches_only_its_own_database(_app: Application) {
     // a's credentials, pointed at b's database and at the central database.
     let a_url = url(&a);
     assert!(can_read(&a_url, "notes").await, "the probe itself works");
-    assert!(!can_read(&a_url.replace(&a.database_name(), &b.database_name()), "notes").await);
-    assert!(!can_read(&a_url.replace(&a.database_name(), common::CENTRAL_DATABASE), "tenants").await);
+    assert!(
+        can_reach(&a, &a.database_name(), "notes").await,
+        "the probe itself works"
+    );
+    assert!(!can_reach(&a, &b.database_name(), "notes").await);
+    assert!(!can_reach(&a, central(), "tenants").await);
 
     // The registry keeps the password encrypted.
     let password = a_url
@@ -183,13 +215,7 @@ async fn a_copy_gets_its_own_user_that_owns_everything(_app: Application) {
     .await
     .unwrap()
     .unwrap();
-    assert!(
-        !can_read(
-            &url(&source).replace(&source.database_name(), &copy.database_name()),
-            "notes"
-        )
-        .await
-    );
+    assert!(!can_reach(&source, &copy.database_name(), "notes").await);
 
     cleanup([source, copy]).await;
 }

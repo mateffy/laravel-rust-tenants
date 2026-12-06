@@ -10,6 +10,11 @@ pub struct TenancyConfig {
     /// `postgres://user:pass@127.0.0.1:5432`.
     #[env("TENANCY_DATABASE_SERVER")]
     pub database_server: String,
+    /// Whether each tenant gets a schema in one PostgreSQL database instead of a database of its
+    /// own. `TENANCY_DATABASE_SERVER` then names that database:
+    /// `postgres://user:pass@127.0.0.1:5432/yourapp`.
+    #[env("TENANCY_POSTGRES_SCHEMAS", default = false)]
+    pub postgres_schemas: bool,
     /// Prepended to the tenant id to name its database.
     #[env("TENANCY_DATABASE_PREFIX", default = "tenant_")]
     pub database_prefix: String,

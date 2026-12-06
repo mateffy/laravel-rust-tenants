@@ -99,6 +99,14 @@ async fn a_tenant_never_adopts_or_drops_a_database_that_exists(_app: Application
     setup_central().await;
     // The prefix is `tenancy_test_`, so the tenant `central` would get the central database.
     let id = TenantId::new("central").unwrap();
+    if common::driver() == common::TestDriver::PostgresSchemas {
+        // There, the central database is not a schema: make a schema with that name.
+        common::central_statement(&format!(
+            "CREATE SCHEMA IF NOT EXISTS \"{CENTRAL_DATABASE}\"; \
+             CREATE TABLE IF NOT EXISTS \"{CENTRAL_DATABASE}\".keep (id int)"
+        ))
+        .await;
+    }
 
     let error = provision::create(NewTenant::new(id.clone(), "Imposter"))
         .await
@@ -121,6 +129,11 @@ async fn a_tenant_never_adopts_or_drops_a_database_that_exists(_app: Application
     assert_eq!(Tenant::find(&id).await.unwrap(), None);
     assert!(central_tenant_count().await >= 0, "the central database still answers");
     assert!(Tenant::all().await.is_ok());
+    if common::driver() == common::TestDriver::PostgresSchemas {
+        let imposter = Tenant::find(&TenantId::new("central").unwrap()).await.unwrap();
+        assert_eq!(imposter, None);
+        common::central_statement(&format!("SELECT COUNT(*) FROM \"{CENTRAL_DATABASE}\".keep")).await;
+    }
 }
 
 #[laravel::test(app = common::create)]

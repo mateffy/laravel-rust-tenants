@@ -52,6 +52,47 @@ async fn an_unknown_database_server_stops_the_app_from_booting() {
 }
 
 #[laravel::test]
+async fn a_schema_for_each_tenant_needs_a_postgres_database_to_hold_the_schemas() {
+    for (server, schemas, expected) in [
+        (
+            "postgres://u@db:5432",
+            "true",
+            "must name the database that holds the tenant schemas",
+        ),
+        (
+            "postgres://u@db:5432/?sslmode=require",
+            "true",
+            "must name the database",
+        ),
+        (
+            "mysql://root@db/app",
+            "true",
+            "requires a postgres:// `TENANCY_DATABASE_SERVER`",
+        ),
+        ("sqlite://storage/tenants", "true", "requires a postgres://"),
+        (
+            "postgres://u@db:5432/App",
+            "true",
+            "the database `App` in `TENANCY_DATABASE_SERVER` may only contain",
+        ),
+        (
+            "postgres://u@db:5432/app?sslmode=require",
+            "false",
+            "names the database `app`. Remove it for a database for each tenant, or set `TENANCY_POSTGRES_SCHEMAS=true`",
+        ),
+    ] {
+        let error = boot(
+            common::configure()
+                .with_env("TENANCY_DATABASE_SERVER", server)
+                .with_env("TENANCY_POSTGRES_SCHEMAS", schemas),
+        )
+        .await
+        .expect_err(server);
+        assert!(error.contains(expected), "{server}: {error}");
+    }
+}
+
+#[laravel::test]
 async fn a_missing_central_connection_stops_the_app_from_booting() {
     let error = boot(common::configure().with_env("TENANCY_CENTRAL_CONNECTION", "registry"))
         .await

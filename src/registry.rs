@@ -284,7 +284,7 @@ impl Tenant {
 
     pub(crate) async fn insert(id: &TenantId, name: &str, data: &Value) -> Result<Self> {
         let database_name = database_name_for(id);
-        crate::database::identifier(&database_name)?;
+        crate::database::check_name(&database_name)?;
         let now = Timestamp::now();
         let inserted = tenants()
             .insert(values! {

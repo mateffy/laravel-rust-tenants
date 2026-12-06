@@ -4,6 +4,7 @@
 //! |---|---|---|
 //! | `sqlite` (default) | files in the Cargo target directory | — |
 //! | `postgres` | `postgres://postgres@127.0.0.1:5432` | `TENANCY_TEST_POSTGRES` |
+//! | `postgres-schemas` | the same server, with the tenant schemas in the central database | `TENANCY_TEST_POSTGRES` |
 //! | `mysql` | `mysql://root:secret@127.0.0.1:33306` | `TENANCY_TEST_MYSQL` |
 
 #![allow(dead_code, reason = "each test crate uses a different subset of these helpers")]
@@ -24,6 +25,8 @@ pub(crate) const CENTRAL_DATABASE: &str = "tenancy_test_central";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum TestDriver {
     Postgres,
+    /// PostgreSQL with a schema for each tenant, in the central database.
+    PostgresSchemas,
     MySql,
     Sqlite,
 }
@@ -31,6 +34,7 @@ pub(crate) enum TestDriver {
 pub(crate) fn driver() -> TestDriver {
     match std::env::var("TENANCY_TEST_DRIVER").as_deref() {
         Ok("postgres") => TestDriver::Postgres,
+        Ok("postgres-schemas") => TestDriver::PostgresSchemas,
         Ok("mysql") => TestDriver::MySql,
         Ok("sqlite") | Err(_) => TestDriver::Sqlite,
         Ok(other) => panic!("unknown TENANCY_TEST_DRIVER `{other}`"),
@@ -45,9 +49,8 @@ pub(crate) fn sqlite_directory() -> String {
 /// `TENANCY_DATABASE_SERVER` for the selected driver.
 pub(crate) fn server() -> String {
     match driver() {
-        TestDriver::Postgres => {
-            std::env::var("TENANCY_TEST_POSTGRES").unwrap_or_else(|_| "postgres://postgres@127.0.0.1:5432".to_owned())
-        }
+        TestDriver::Postgres => postgres_server(),
+        TestDriver::PostgresSchemas => format!("{}/{CENTRAL_DATABASE}", postgres_server()),
         TestDriver::MySql => {
             std::env::var("TENANCY_TEST_MYSQL").unwrap_or_else(|_| "mysql://root:secret@127.0.0.1:33306".to_owned())
         }
@@ -55,8 +58,13 @@ pub(crate) fn server() -> String {
     }
 }
 
+fn postgres_server() -> String {
+    std::env::var("TENANCY_TEST_POSTGRES").unwrap_or_else(|_| "postgres://postgres@127.0.0.1:5432".to_owned())
+}
+
 fn central_url() -> String {
     match driver() {
+        TestDriver::PostgresSchemas => server(),
         TestDriver::Postgres | TestDriver::MySql => format!("{}/{CENTRAL_DATABASE}", server()),
         TestDriver::Sqlite => {
             format!("sqlite://{}/{CENTRAL_DATABASE}.sqlite?mode=rwc", sqlite_directory())
@@ -67,7 +75,7 @@ fn central_url() -> String {
 /// A connection without a database, to create the central database.
 fn maintenance_url() -> Option<String> {
     match driver() {
-        TestDriver::Postgres => Some(format!("{}/postgres", server())),
+        TestDriver::Postgres | TestDriver::PostgresSchemas => Some(format!("{}/postgres", postgres_server())),
         TestDriver::MySql => Some(server()),
         TestDriver::Sqlite => None,
     }
@@ -94,6 +102,10 @@ pub(crate) fn configure_with_migrations(migrations: Migrations) -> ApplicationBu
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
             ("TENANCY_DATABASE_SERVER", server()),
+            (
+                "TENANCY_POSTGRES_SCHEMAS",
+                (driver() == TestDriver::PostgresSchemas).to_string(),
+            ),
             ("TENANCY_DATABASE_PREFIX", "tenancy_test_".to_owned()),
             ("TENANCY_CENTRAL_DOMAINS", "central.test".to_owned()),
             ("TENANCY_RESOLVER_TTL_SECONDS", "0".to_owned()),
@@ -142,7 +154,7 @@ pub(crate) async fn setup_central() {
 
     // A fresh central database per test process, so the central migration runs every time.
     let fresh: &[String] = match driver() {
-        TestDriver::Postgres => &[
+        TestDriver::Postgres | TestDriver::PostgresSchemas => &[
             format!("DROP DATABASE IF EXISTS \"{CENTRAL_DATABASE}\" WITH (FORCE)"),
             format!("CREATE DATABASE \"{CENTRAL_DATABASE}\""),
         ],
@@ -186,7 +198,7 @@ async fn install_rejecting_triggers() {
                 )
             })
             .collect(),
-        TestDriver::Postgres => std::iter::once(
+        TestDriver::Postgres | TestDriver::PostgresSchemas => std::iter::once(
             "CREATE OR REPLACE FUNCTION tenancy_test_reject() RETURNS trigger LANGUAGE plpgsql AS \
              $$ BEGIN RAISE EXCEPTION 'rejected by a test trigger'; END $$"
                 .to_owned(),
@@ -225,6 +237,16 @@ async fn install_rejecting_triggers() {
             .await
             .unwrap();
     }
+}
+
+/// Runs SQL on the central connection, which can hold several statements.
+pub(crate) async fn central_statement(sql: &str) {
+    db::connection("central")
+        .unwrap()
+        .query(db::sqlx::AssertSqlSafe(sql.to_owned()))
+        .unprepared()
+        .await
+        .unwrap();
 }
 
 /// A unique tenant id, so tests can run in parallel against one central database.
@@ -307,10 +329,13 @@ pub(crate) async fn delete_tenant_row(id: &str) {
 }
 
 /// The name of the database that the default connection uses. For SQLite, the file name
-/// without its extension.
+/// without its extension. With a schema for each tenant, the schema.
 pub(crate) async fn current_database() -> laravel::Result<String> {
     let connection = db::default_connection()?;
     let name: Option<String> = match connection.driver() {
+        Driver::Postgres if driver() == TestDriver::PostgresSchemas => {
+            connection.query("SELECT current_schema()::text").scalar().await?
+        }
         Driver::Postgres => connection.query("SELECT current_database()").scalar().await?,
         Driver::MySql | Driver::MariaDb => connection.query("SELECT DATABASE()").scalar().await?,
         Driver::Sqlite => {

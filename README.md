@@ -27,7 +27,7 @@
 
 **Database-per-tenant multi-tenancy for Laravel Rust, on PostgreSQL, MySQL, MariaDB, or SQLite.**
 
-Every tenant gets its own database. The tenant is never global state: it's an immutable value scoped to one piece of async work. Outside that scope, queries **fail** instead of going somewhere else.
+Every tenant gets its own database, or on PostgreSQL, if you choose, its own schema in one database. The tenant is never global state: it's an immutable value scoped to one piece of async work. Outside that scope, queries **fail** instead of going somewhere else.
 
 ```rust
 tenancy::run(&tenant, async {
@@ -38,8 +38,6 @@ Invoice::query().get().await           // Err: no tenant, the default connection
 ```
 
 > Status: prototype. The design and the reasoning behind it are in [`CONCEPT.md`](CONCEPT.md).
-
-> This is a third-party library for the [Laravel Rust](https://github.com/laravel/rust-framework) framework. The Laravel team does not make or support it.
 
 ---
 
@@ -68,6 +66,7 @@ Invoice::query().get().await           // Err: no tenant, the default connection
 21. [Limitations](#limitations)
 22. [Why one database per tenant](#why-one-database-per-tenant)
 23. [Inspiration](#inspiration)
+24. [Disclaimer](#disclaimer)
 
 ---
 
@@ -142,6 +141,9 @@ DB_CENTRAL_URL=postgres://app:secret@127.0.0.1:5432/yourapp
 # Where tenant databases live: a server without a database name, or a directory for SQLite.
 # The scheme selects the adapter (see "Databases").
 TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432
+# Or a schema for each tenant, in one PostgreSQL database (see "A schema for each tenant"):
+# TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432/yourapp
+# TENANCY_POSTGRES_SCHEMAS=true
 TENANCY_DATABASE_PREFIX=tenant_          # acme → tenant_acme
 TENANCY_CENTRAL_DOMAINS=yourapp.com,admin.yourapp.com
 TENANCY_POOL_SIZE=5                      # connections per tenant database
@@ -165,7 +167,8 @@ DB_WORKFLOW_CONNECTION=central
 |---|---|---|
 | `TENANCY_CENTRAL_CONNECTION` | `central` | the connection holding `tenants` and `tenant_domains` |
 | `TENANCY_DATABASE_SERVER` | — | the server for tenant databases (`postgres://…`, `mysql://…`, `mariadb://…`), or a directory for SQLite files (`sqlite://storage/tenants`) |
-| `TENANCY_DATABASE_PREFIX` | `tenant_` | prefix for generated database names |
+| `TENANCY_POSTGRES_SCHEMAS` | `false` | `true`: a schema for each tenant in the PostgreSQL database that `TENANCY_DATABASE_SERVER` names. Refer to [A schema for each tenant](#a-schema-for-each-tenant-postgresql) |
+| `TENANCY_DATABASE_PREFIX` | `tenant_` | prefix for generated database (or schema) names |
 | `TENANCY_POOL_SIZE` | `5` | pool size per tenant database |
 | `TENANCY_MAX_POOLS` | `100` | the most tenant pools that stay open; `0` is no limit. Refer to [Connection pools](#connection-pools) |
 | `TENANCY_POOL_IDLE_SECONDS` | `300` | how long an unused connection of a tenant pool stays open |
@@ -262,37 +265,72 @@ The scheme of `TENANCY_DATABASE_SERVER` selects the adapter. The adapter creates
 | Adapter | `TENANCY_DATABASE_SERVER` | A tenant database is |
 |---|---|---|
 | PostgreSQL | `postgres://user:pass@host:5432` | a database on the server |
+| PostgreSQL, schemas | `postgres://user:pass@host:5432/yourapp`, and `TENANCY_POSTGRES_SCHEMAS=true` | a schema in the database `yourapp` |
 | MySQL, MariaDB | `mysql://user:pass@host:3306`, `mariadb://…` | a database (schema) on the server |
 | SQLite | `sqlite://storage/tenants` | the file `storage/tenants/<name>.sqlite` |
 
 A relative SQLite directory is relative to the application. Query parameters on a server URL, such as `?sslmode=require`, stay on each tenant URL.
 
-| Operation | PostgreSQL | MySQL, MariaDB | SQLite |
-|---|---|---|---|
-| Create | `CREATE DATABASE … TEMPLATE template0` | `CREATE DATABASE … utf8mb4` | Creates an empty file |
-| Copy (`copy_of`) | `CREATE DATABASE … TEMPLATE <source>` | Creates the database, then copies each table and its rows | `VACUUM INTO` |
-| Drop | `DROP DATABASE … WITH (FORCE)`, which also ends the sessions (PostgreSQL 13 or later) | Ends the sessions (`KILL`), then `DROP DATABASE` | Deletes the file and its `-wal`, `-shm`, and `-journal` files |
-| Admin connection | The `postgres` database on the server | The server without a database | Not necessary |
+| Operation | PostgreSQL | PostgreSQL, schemas | MySQL, MariaDB | SQLite |
+|---|---|---|---|---|
+| Create | `CREATE DATABASE … TEMPLATE template0` | `CREATE SCHEMA` | `CREATE DATABASE … utf8mb4` | Creates an empty file |
+| Copy (`copy_of`) | `CREATE DATABASE … TEMPLATE <source>` | Copies each object, in one transaction | Creates the database, then copies each table and its rows | `VACUUM INTO` |
+| Drop | `DROP DATABASE … WITH (FORCE)`, which also ends the sessions (PostgreSQL 13 or later) | Ends the sessions of the schema, then `DROP SCHEMA … CASCADE` | Ends the sessions (`KILL`), then `DROP DATABASE` | Deletes the file and its `-wal`, `-shm`, and `-journal` files |
+| Admin connection | The `postgres` database on the server | The database of the schemas | The server without a database | Not necessary |
 
 The differences between the adapters:
 
 - **Copy on PostgreSQL** disconnects all sessions of the source tenant first. PostgreSQL cannot copy a database that has open connections.
+- **Copy on PostgreSQL schemas** copies sequences, tables, rows, defaults, constraints, indexes, and foreign keys, with their names. It refuses a source schema that has views, materialized views, routines, types, triggers, rules, row security policies, or partitioned or inherited tables, and then creates no schema.
 - **Copy on MySQL** copies tables and rows only. It does not copy views, triggers, stored routines, or foreign keys. A large tenant takes more time than on PostgreSQL. If the copy fails, provisioning drops the new database.
 - **Copy from a tenant without a database** fails on all adapters. It does not create an empty tenant.
 - **One primary domain** for each tenant: a partial unique index enforces this on PostgreSQL and SQLite. MySQL has no partial indexes, so there only the registry enforces it.
 - **The central database** can use a different driver from the tenant databases. For example, the central tables can be on PostgreSQL and the tenants on SQLite.
 
-The database user must have permission to create and drop databases. SQLite needs write access to the directory.
+The database user must have permission to create and drop databases. With PostgreSQL schemas, it must have permission to create schemas in the database (`CREATE` on the database). SQLite needs write access to the directory.
 
 ### Database names
 
-A tenant database is named with the prefix and the id: `acme-prod` gets `tenant_acme-prod`. The id stays as it is, so two ids never share a database. A name can contain `a-z`, `0-9`, `_`, and `-`, and has a maximum of 63 characters. The crate always quotes the name in SQL. Outside tools must quote it too, because of the `-`.
+A tenant database (or schema) is named with the prefix and the id: `acme-prod` gets `tenant_acme-prod`. The id stays as it is, so two ids never share a database. A name can contain `a-z`, `0-9`, `_`, and `-`, and has a maximum of 63 characters. The crate always quotes the name in SQL. Outside tools must quote it too, because of the `-`.
 
 The registry stores the name when it creates the tenant. If you change `TENANCY_DATABASE_PREFIX` later, current tenants keep their databases.
 
 ### The database check on each connection
 
-Each new connection of a tenant pool first makes sure that it is in the tenant's database. If it is in a different database, the connection fails, and no query runs. This stops a wrong server URL, a proxy, or a connection pooler that routes to a different database. PostgreSQL checks `current_database()`, MySQL checks `DATABASE()`, and SQLite checks the file of the connection.
+Each new connection of a tenant pool first makes sure that it is in the tenant's database. If it is in a different database, the connection fails, and no query runs. This stops a wrong server URL, a proxy, or a connection pooler that routes to a different database. PostgreSQL checks `current_database()`, MySQL checks `DATABASE()`, and SQLite checks the file of the connection. With PostgreSQL schemas, the connection first sets its search path to the tenant schema. Then it checks `current_database()` and `current_schema()`.
+
+### A schema for each tenant (PostgreSQL)
+
+With `TENANCY_POSTGRES_SCHEMAS=true`, each tenant gets a schema in one PostgreSQL database instead of a database of its own. `TENANCY_DATABASE_SERVER` names that database. It can be the central database:
+
+```dotenv
+DB_CENTRAL_URL=postgres://app:secret@127.0.0.1:5432/yourapp
+TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432/yourapp
+TENANCY_POSTGRES_SCHEMAS=true
+```
+
+The central tables stay in `public`. The tenant `acme` gets the schema `tenant_acme`. All other code is the same: tenant queries, migrations, jobs, copies, and commands.
+
+Use it when:
+
+- Your PostgreSQL host gives you one database, or limits the number of databases.
+- You want one database to back up and restore, and one connection pool in a pooler such as PgBouncer.
+- You want to run reports across tenants in SQL, with the server user.
+
+How a tenant connection stays in its schema:
+
+- **The search path holds only the tenant schema**, not `public`. An unqualified name, such as `users`, never reaches a central table, also when the tenant schema has no table of that name.
+- **The check on each connection** fails if the connection is not in the tenant schema of that database. Refer to [The database check on each connection](#the-database-check-on-each-connection).
+- **Each connection has the application name `tenancy:<schema>`.** Thus you see the tenant of each session in `pg_stat_activity`, and `drop` ends the sessions of the schema in all processes, as `DROP DATABASE … WITH (FORCE)` does.
+
+What is different from a database for each tenant:
+
+- **The isolation is weaker without tenant users.** A query that names another schema, such as `SELECT * FROM tenant_globex.invoices`, can read it, because all tenants use the same server user. With `TENANCY_DATABASE_USERS=true`, each tenant user can use only its own schema. Refer to [A database user for each tenant](#a-database-user-for-each-tenant). Turn it on in production.
+- **A pooler in transaction mode can mix schemas.** The search path is a setting of the session. PgBouncer in transaction mode gives each transaction a server connection that can come from a different tenant. Use session mode, or turn on `TENANCY_DATABASE_USERS`: PgBouncer then keeps a pool for each user, and each tenant user has its schema as its default search path.
+- **The number of connections is the same.** Each tenant still has its own pool. Refer to [Connection pools](#connection-pools).
+- **Objects of extensions in `public`**, such as the functions of `pgcrypto`, are not on the search path. Qualify them, such as `public.gen_random_bytes(16)`.
+- **Schema names that PostgreSQL reserves**, such as `public` or names that start with `pg_`, are refused. Do not give a database user the name of a tenant schema: the default search path starts with `"$user"`, so that user's central queries would go to the schema.
+- **A copy** supports tables and sequences, not views, routines, or types. Refer to the list above.
 
 ### A database user for each tenant
 
@@ -301,10 +339,11 @@ With `TENANCY_DATABASE_USERS=true`, provisioning gives each tenant its own datab
 - The user gets a random name and password. The registry keeps the password encrypted with `APP_KEY`.
 - The tenant's connections log in as that user. The server user in `TENANCY_DATABASE_SERVER` still creates and drops databases.
 - On PostgreSQL the user owns the database and everything in it, and only that user may connect. On MySQL the user gets all privileges on the database only.
+- With PostgreSQL schemas, the user owns the schema and everything in it, and has the schema as its default search path in the database. It cannot use other tenant schemas or read the central tables. It connects with the `CONNECT` right of `PUBLIC`. If you revoked that right, grant `CONNECT` to the tenant users. Like every PostgreSQL user, it can see the names of other schemas and tables in the system catalogs, but not their rows.
 - A copy (`copy_of`) gets a user of its own. `delete` drops the user with the database.
 - `tenants:isolate` gives existing tenants a user. Their data stays.
 
-The server user needs permission to create users or roles. On PostgreSQL, use a superuser, or a role with `CREATEROLE` that can act as the roles it creates. On PostgreSQL every user can connect to a database by default. So also revoke that for the central database:
+The server user needs permission to create users or roles. On PostgreSQL, use a superuser, or a role with `CREATEROLE` that can act as the roles it creates. On PostgreSQL every user can connect to a database by default. So also revoke that for the central database, unless it also holds the tenant schemas:
 
 ```sql
 REVOKE CONNECT ON DATABASE yourapp FROM PUBLIC;
@@ -1053,7 +1092,7 @@ TENANCY_TEST_DRIVERS=sqlite scripts/coverage.sh --html # one database, as an HTM
 CI (`.github/workflows/rust.yml`) does these jobs:
 
 - It runs the tests on SQLite, PostgreSQL 17, MySQL 8.4, and MariaDB 11.
-- It runs the tests with coverage on SQLite, PostgreSQL, and MySQL. It fails below 100 % line coverage.
+- It runs the tests with coverage on SQLite, PostgreSQL (with a database and with a schema for each tenant), and MySQL. It fails below 100 % line coverage.
 - It runs `cargo fmt`, clippy, and a build for each database feature.
 
 The tests create `tenancy_test_central` and one database for each test tenant. They drop the tenant databases at the end. If a test panics, it can leave `tenancy_test_*` databases. Drop them manually.
@@ -1141,7 +1180,7 @@ To fix the format, run `cargo fmt` and `taplo fmt`.
 | `migrate::{migrate, migrate_many, for_each_tenant}` | migrations and fan-out |
 | `provision::{create, delete, NewTenant}` | lifecycle |
 | `database::{exists, create, create_from, drop, disconnect, isolate, connection_name, connection_config}` | low-level DB management |
-| `database::Adapter` | `Postgres`, `MySql`, `Sqlite`; `Adapter::current()`, `Adapter::for_url(url)` |
+| `database::Adapter` | `Postgres`, `PostgresSchemas`, `MySql`, `Sqlite`; `Adapter::current()`, `Adapter::for_config(config)`, `Adapter::for_url(url)` |
 | `registry::central()` | the central connection (`AnyConnection`) |
 | `Error` | `NoTenant`, `InvalidTenantId`, `InvalidDomain`, `UnknownTenant`, `NotReady`, `DomainTaken`, `TenantExists`, `DatabaseTaken`, `InvalidToken`, `InvalidPath`, `Misconfigured`, `Database`, `Io`, `Laravel` |
 
@@ -1155,12 +1194,12 @@ A tenancy bug does not crash. It shows the data of one customer to a different c
 
 1. Write down a guarantee. For example: "A request for tenant A never reads the database of tenant B."
 2. Write a test that attacks the guarantee. The test does what a bug, an attacker, or bad luck can do.
-3. Run the test on SQLite, PostgreSQL, and MySQL.
+3. Run the test on SQLite, PostgreSQL, and MySQL. PostgreSQL runs twice: with a database for each tenant, and with a schema for each tenant.
 4. If the test finds a leak, fix the crate. Keep the test, so that the leak cannot come back.
 
 These rules apply to each test:
 
-- The tests use real databases, not mocks. 176 tests run on each database: 26 unit tests and 150 integration tests. CI also runs them on MariaDB.
+- The tests use real databases, not mocks. 184 tests run on each database: 27 unit tests and 157 integration tests. CI also runs them on MariaDB.
 - Each line of the crate runs in a minimum of one test. CI fails below 100 % line coverage.
 - Coverage alone is not the goal. Each test asserts the result: which tenant, which database, and which rows. A line that runs without an assertion is not verified.
 - Each test asserts the safe result, not only "no error". A refused request must also leave no rows, no domains, and no databases behind.
@@ -1241,6 +1280,12 @@ The tests in `tests/isolation.rs`, `tests/storage.rs`, `tests/pools.rs`, and `te
 |---|---|
 | The credentials of tenant A on the database of tenant B, or on the central database | No access |
 | A tenant connection that a proxy routes to a different database | The connection fails before a query runs |
+| A tenant query for a central table, with the tenant schemas in the central database | Fails: `public` is not on the search path |
+| The user of tenant A, with a schema for each tenant: `public.tenants`, or the schema of tenant B | No access |
+| `drop` of a tenant schema while a pool in another process is open | The sessions of the schema end, and the schema is dropped |
+| A copy of a schema with views or types | Refused. No schema is left, and the tenant is `failed`. |
+| A copy of a schema with serial, identity, and generated columns, foreign keys, and named indexes | The same names and rows. Each sequence continues where the source's was, and the source's sequences do not move. |
+| A prefix that makes a reserved schema name, such as `pg_` | Refused before the registry is written |
 | Paths such as `../b/secret.txt`, `/etc/passwd`, `a\..\b`, or a NUL byte | `InvalidPath` for each read, write, copy, and delete |
 | A tenant id that starts with another tenant's id (`a` and `a-b`) | Each sees only its own files |
 | Many tenants over `TENANCY_MAX_POOLS`, with transactions and spawned tasks still running | No pool in use closes. The limit waits. No tenants cross. |
@@ -1265,13 +1310,13 @@ Framework gaps it works around:
 - **Jobs**: there's no global job middleware hook, so every tenant job must add `jobs::scoped` itself.
 - **URLs**: there's no scoped URL origin, which is why `tenancy::url` exists alongside `laravel::url`.
 
-Not planned: single-database mode; resource syncing. For identification by other request data, such as a header, use [`run_as`](#in-your-own-way). A PostgreSQL "schema per tenant" adapter is possible later. It uses fewer connections, but it changes the schema of each connection, so it must be opt-in.
+Not planned: a shared table with a tenant column; resource syncing. For identification by other request data, such as a header, use [`run_as`](#in-your-own-way).
 
 ---
 
 ## Why one database per tenant
 
-This crate supports one model of multi-tenancy: a separate database for each tenant. It does not offer other models. There are four reasons.
+This crate supports one model of multi-tenancy: separate tables for each tenant, in a database of its own, or on PostgreSQL in a schema of its own. It does not offer a shared table with a tenant column. There are four reasons.
 
 **The projects that use it.** The projects that this crate is for use one database for each tenant. The crate solves the problems of these projects first.
 
@@ -1282,7 +1327,9 @@ This crate supports one model of multi-tenancy: a separate database for each ten
 - **Fixes by hand.** When the data of one customer is incorrect, you connect to the database of that customer and fix it. A query with an incorrect `WHERE` cannot change the data of a different customer.
 - **Exports and backups.** A customer can get a full copy of its own data. You can back up, restore, or delete the data of one customer without changes to the other customers.
 
-**One thing, done well.** Other libraries offer many models of tenancy: a database for each tenant, a schema for each tenant, one shared database with a tenant column, and combinations of these. This crate does only the database-per-tenant model. Thus it can solve the difficult parts of this model fully: provisioning, migrations for many databases, copies, connections, and jobs.
+**One thing, done well.** Other libraries offer many models of tenancy: a database for each tenant, a schema for each tenant, one shared database with a tenant column, and combinations of these. This crate does only the model where each tenant has its own tables. Thus it can solve the difficult parts of this model fully: provisioning, migrations for many databases, copies, connections, and jobs.
+
+A schema for each tenant is the same model in one PostgreSQL database. It uses the same scope, pools, migrations, and checks. Only the adapter is different: it creates a schema instead of a database, and each connection selects the schema. Most of the reasons above stay true, with a schema instead of a database. The isolation needs a database user for each tenant to be as strong. Refer to [A schema for each tenant](#a-schema-for-each-tenant-postgresql).
 
 **Less code, more safety.** Each additional model adds code paths. Each code path is a new place where data can leak. With one model, the crate stays small. This makes it possible to test every line and to attack every guarantee. Refer to [Tested to break](#tested-to-break). Other models of tenancy are a better fit for other libraries.
 
@@ -1293,3 +1340,7 @@ This crate supports one model of multi-tenancy: a separate database for each ten
 This crate is inspired by [stancl/tenancy](https://tenancyforlaravel.com) for Laravel PHP. I used stancl/tenancy for years, and I like its approach: tenants in a central registry, identification by domain, tenant-aware jobs, and commands that migrate all tenants. This crate takes these ideas to Laravel Rust.
 
 The primary difference comes from the language. Laravel PHP libraries such as stancl/tenancy start a tenant by changing global state, and they change it back at the end. Rust has async tasks, and many requests share one thread. Thus this crate uses a scope for each tenant instead of global state. Refer to [How it works](#how-it-works).
+
+## Disclaimer
+
+laravel-tenants is an independent project. It is not an official Laravel product. It is not affiliated with or endorsed by Laravel or the Laravel team. "Laravel" is a trademark of Laravel Holdings Inc.

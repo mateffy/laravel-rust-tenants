@@ -22,6 +22,8 @@ const CENTRAL_DATABASE: &str = "tenancy_domains_test_central";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum TestDriver {
     Postgres,
+    /// PostgreSQL with a schema for each tenant, in the central database.
+    PostgresSchemas,
     MySql,
     Sqlite,
 }
@@ -29,6 +31,7 @@ enum TestDriver {
 fn driver() -> TestDriver {
     match std::env::var("TENANCY_TEST_DRIVER").as_deref() {
         Ok("postgres") => TestDriver::Postgres,
+        Ok("postgres-schemas") => TestDriver::PostgresSchemas,
         Ok("mysql") => TestDriver::MySql,
         Ok("sqlite") | Err(_) => TestDriver::Sqlite,
         Ok(other) => panic!("unknown TENANCY_TEST_DRIVER `{other}`"),
@@ -45,9 +48,8 @@ fn sqlite_directory() -> String {
 
 fn server() -> String {
     match driver() {
-        TestDriver::Postgres => {
-            std::env::var("TENANCY_TEST_POSTGRES").unwrap_or_else(|_| "postgres://postgres@127.0.0.1:5432".to_owned())
-        }
+        TestDriver::Postgres => postgres_server(),
+        TestDriver::PostgresSchemas => format!("{}/{CENTRAL_DATABASE}", postgres_server()),
         TestDriver::MySql => {
             std::env::var("TENANCY_TEST_MYSQL").unwrap_or_else(|_| "mysql://root:secret@127.0.0.1:33306".to_owned())
         }
@@ -55,8 +57,13 @@ fn server() -> String {
     }
 }
 
+fn postgres_server() -> String {
+    std::env::var("TENANCY_TEST_POSTGRES").unwrap_or_else(|_| "postgres://postgres@127.0.0.1:5432".to_owned())
+}
+
 fn central_url() -> String {
     match driver() {
+        TestDriver::PostgresSchemas => server(),
         TestDriver::Postgres | TestDriver::MySql => format!("{}/{CENTRAL_DATABASE}", server()),
         TestDriver::Sqlite => format!("sqlite://{}/{CENTRAL_DATABASE}.sqlite?mode=rwc", sqlite_directory()),
     }
@@ -73,6 +80,10 @@ pub(crate) fn configure() -> ApplicationBuilder {
         .for_testing(env!("CARGO_MANIFEST_DIR"))
         .with_envs([
             ("TENANCY_DATABASE_SERVER", server()),
+            (
+                "TENANCY_POSTGRES_SCHEMAS",
+                (driver() == TestDriver::PostgresSchemas).to_string(),
+            ),
             ("TENANCY_DATABASE_PREFIX", "tenancy_domains_test_".to_owned()),
             ("TENANCY_CENTRAL_DOMAINS", "central.test".to_owned()),
             ("TENANCY_RESOLVER_TTL_SECONDS", "0".to_owned()),
@@ -95,8 +106,11 @@ pub(crate) fn configure() -> ApplicationBuilder {
             }
             database.add_connection("central", central);
             match driver() {
-                TestDriver::Postgres => {
-                    database.add_connection("maintenance", ConnectionConfig::new(format!("{}/postgres", server())));
+                TestDriver::Postgres | TestDriver::PostgresSchemas => {
+                    database.add_connection(
+                        "maintenance",
+                        ConnectionConfig::new(format!("{}/postgres", postgres_server())),
+                    );
                 }
                 TestDriver::MySql => {
                     database.add_connection("maintenance", ConnectionConfig::new(server()));
@@ -125,7 +139,7 @@ pub(crate) async fn setup_central(app: &Application) {
     }
 
     let fresh: &[String] = match driver() {
-        TestDriver::Postgres => &[
+        TestDriver::Postgres | TestDriver::PostgresSchemas => &[
             format!("DROP DATABASE IF EXISTS \"{CENTRAL_DATABASE}\" WITH (FORCE)"),
             format!("CREATE DATABASE \"{CENTRAL_DATABASE}\""),
         ],

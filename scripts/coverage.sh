@@ -10,7 +10,7 @@ cd "$(dirname "$0")/.."
 
 # A full clean: instrumented binaries from earlier runs would be merged into the report.
 cargo llvm-cov clean --workspace
-for driver in ${TENANCY_TEST_DRIVERS:-sqlite postgres mysql}; do
+for driver in ${TENANCY_TEST_DRIVERS:-sqlite postgres postgres-schemas mysql}; do
   echo "== $driver"
   TENANCY_TEST_DRIVER="$driver" cargo llvm-cov --no-report --workspace --all-features
 done

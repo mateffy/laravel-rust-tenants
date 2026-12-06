@@ -239,6 +239,7 @@
 
   footer { margin-top: 32px; border-top: var(--line); background: var(--yellow); }
   footer .wrap { display: flex; justify-content: space-between; flex-wrap: wrap; gap: 12px; padding-top: 22px; padding-bottom: 22px; font: 700 14px "Space Mono", monospace; }
+  footer .disclaimer { flex-basis: 100%; margin: 0; font-weight: 400; font-size: 12px; line-height: 1.6; }
 
   @media (max-width: 900px) {
     .rule { grid-template-columns: minmax(0, 1fr); gap: 20px; padding: 28px 0; }
@@ -407,9 +408,10 @@ tenancy::storage::<span class="f">disk</span>()?
 
       <article class="feature f-yellow wide">
         <h3>Your database</h3>
-        <p>The same code runs on PostgreSQL, MySQL, MariaDB, and SQLite. The URL of the database server selects the adapter. Use SQLite for development and tests, without a server.</p>
+        <p>The same code runs on PostgreSQL, MySQL, MariaDB, and SQLite. The URL of the database server selects the adapter. On PostgreSQL, tenants can also be schemas in one database. Use SQLite for development and tests, without a server.</p>
         <div class="hosts mono">
           <div><span>postgres://db.internal:5432</span><b>a database for each tenant</b></div>
+          <div><span>postgres://db.internal:5432/app</span><b>a schema for each tenant</b></div>
           <div><span>mysql://db.internal:3306</span><b>a database for each tenant</b></div>
           <div><span>sqlite://storage/tenants</span><b>a file for each tenant</b></div>
         </div>
@@ -610,6 +612,7 @@ providers.<span class="f">add</span>(TenancyServiceProvider::<span class="f">new
       <nav class="toc" aria-label="Documentation">
         <a href="#d-config">Configuration</a>
         <a href="#d-databases">Databases</a>
+        <a href="#d-schemas">&nbsp;&nbsp;Schemas on PostgreSQL</a>
         <a href="#d-identify">Identify tenants</a>
         <a href="#d-identify-path">&nbsp;&nbsp;By path</a>
         <a href="#d-identify-own">&nbsp;&nbsp;In your own way</a>
@@ -641,6 +644,7 @@ providers.<span class="f">add</span>(TenancyServiceProvider::<span class="f">new
               <thead><tr><th>Variable</th><th>Default</th><th>Use</th></tr></thead>
               <tbody>
                 <tr><td><code>TENANCY_DATABASE_SERVER</code></td><td>none</td><td>The server of the tenant databases, without a database name. For SQLite, the directory of the tenant files. The scheme selects the adapter.</td></tr>
+                <tr><td><code>TENANCY_POSTGRES_SCHEMAS</code></td><td><code>false</code></td><td><code>true</code>: a schema for each tenant, in the PostgreSQL database that <code>TENANCY_DATABASE_SERVER</code> names. Refer to <a href="#d-schemas">Schemas on PostgreSQL</a>.</td></tr>
                 <tr><td><code>TENANCY_DATABASE_PREFIX</code></td><td><code>tenant_</code></td><td>The prefix of each tenant database name. The tenant <code>acme</code> gets <code>tenant_acme</code>.</td></tr>
                 <tr><td><code>TENANCY_CENTRAL_CONNECTION</code></td><td><code>central</code></td><td>The connection that has the <code>tenants</code> table.</td></tr>
                 <tr><td><code>TENANCY_CENTRAL_DOMAINS</code></td><td>none</td><td>The hosts of the central application, separated by commas.</td></tr>
@@ -676,6 +680,7 @@ DB_WORKFLOW_CONNECTION=central</pre></div>
               <thead><tr><th>Adapter</th><th>Server URL</th><th>A tenant database is</th></tr></thead>
               <tbody>
                 <tr><td>PostgreSQL</td><td><code>postgres://…</code></td><td>A database on the server</td></tr>
+                <tr><td>PostgreSQL, schemas</td><td><code>postgres://…/yourapp</code> and <code>TENANCY_POSTGRES_SCHEMAS=true</code></td><td>A schema in the database <code>yourapp</code></td></tr>
                 <tr><td>MySQL, MariaDB</td><td><code>mysql://…</code>, <code>mariadb://…</code></td><td>A database on the server</td></tr>
                 <tr><td>SQLite</td><td><code>sqlite://storage/tenants</code></td><td>The file <code>storage/tenants/&lt;name&gt;.sqlite</code></td></tr>
               </tbody>
@@ -686,11 +691,11 @@ DB_WORKFLOW_CONNECTION=central</pre></div>
 laravel-tenants = { version = "0.2", default-features = false, features = ["sqlite"] }</pre></div>
           <div class="table-wrap small">
             <table>
-              <thead><tr><th>Operation</th><th>PostgreSQL</th><th>MySQL, MariaDB</th><th>SQLite</th></tr></thead>
+              <thead><tr><th>Operation</th><th>PostgreSQL</th><th>PostgreSQL, schemas</th><th>MySQL, MariaDB</th><th>SQLite</th></tr></thead>
               <tbody>
-                <tr><td>Create</td><td><code>CREATE DATABASE</code></td><td><code>CREATE DATABASE</code></td><td>Creates an empty file</td></tr>
-                <tr><td>Copy</td><td><code>TEMPLATE</code></td><td>Copies each table and its rows</td><td><code>VACUUM INTO</code></td></tr>
-                <tr><td>Delete</td><td><code>DROP DATABASE … WITH (FORCE)</code> (PostgreSQL 13 or later)</td><td>Stops the sessions, then <code>DROP DATABASE</code></td><td>Deletes the file</td></tr>
+                <tr><td>Create</td><td><code>CREATE DATABASE</code></td><td><code>CREATE SCHEMA</code></td><td><code>CREATE DATABASE</code></td><td>Creates an empty file</td></tr>
+                <tr><td>Copy</td><td><code>TEMPLATE</code></td><td>Copies each object, in one transaction</td><td>Copies each table and its rows</td><td><code>VACUUM INTO</code></td></tr>
+                <tr><td>Delete</td><td><code>DROP DATABASE … WITH (FORCE)</code> (PostgreSQL 13 or later)</td><td>Stops the sessions of the schema, then <code>DROP SCHEMA … CASCADE</code></td><td>Stops the sessions, then <code>DROP DATABASE</code></td><td>Deletes the file</td></tr>
               </tbody>
             </table>
           </div>
@@ -703,6 +708,26 @@ laravel-tenants = { version = "0.2", default-features = false, features = ["sqli
             <li>Each new tenant connection makes sure that it is in the tenant's database. If not, the connection fails before a query runs.</li>
             <li>With <code>TENANCY_DATABASE_USERS=true</code>, each tenant gets its own database user, which can use only its own database. <code>tenants:isolate</code> moves existing tenants.</li>
             <li>When more than <code>TENANCY_MAX_POOLS</code> pools are open, unused pools close, least recently used first. A pool that a scope uses never closes.</li>
+          </ul>
+        </article>
+
+        <article class="doc" id="d-schemas">
+          <h3>Schemas on PostgreSQL</h3>
+          <p>With <code>TENANCY_POSTGRES_SCHEMAS=true</code>, each tenant gets a schema in one PostgreSQL database instead of a database of its own. <code>TENANCY_DATABASE_SERVER</code> names that database. It can be the central database. The central tables stay in <code>public</code>, and the tenant <code>acme</code> gets the schema <code>tenant_acme</code>. All other code is the same.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>.env</b></div><pre class="hl-sh">DB_CENTRAL_URL=postgres://app:secret@127.0.0.1:5432/yourapp
+TENANCY_DATABASE_SERVER=postgres://app:secret@127.0.0.1:5432/yourapp
+TENANCY_POSTGRES_SCHEMAS=true
+TENANCY_DATABASE_USERS=true</pre></div>
+          <p>Use it when your host gives you one database, when you want one database to back up, or when you want reports across tenants in SQL.</p>
+          <ul class="facts">
+            <li>The search path of a tenant connection holds only the tenant schema, not <code>public</code>. An unqualified name never reaches a central table.</li>
+            <li>Each new connection checks <code>current_database()</code> and <code>current_schema()</code>. If they are wrong, the connection fails before a query runs.</li>
+            <li>Each connection has the application name <code>tenancy:&lt;schema&gt;</code>. Delete ends the sessions of the schema in all processes.</li>
+            <li>Without <code>TENANCY_DATABASE_USERS</code>, a query that names another schema can read it. With it, each tenant user can use only its own schema, and has the schema as its default search path. Turn it on in production.</li>
+            <li>PgBouncer in transaction mode can mix schemas, because the search path is a setting of the session. Use session mode, or a database user for each tenant.</li>
+            <li>Each tenant still has its own pool, so the number of connections does not change.</li>
+            <li>A copy includes sequences, tables, rows, defaults, constraints, indexes, and foreign keys, with their names. A schema with views, routines, types, or triggers is refused.</li>
+            <li>Qualify the objects of extensions in <code>public</code>, such as <code>public.gen_random_bytes(16)</code>.</li>
           </ul>
         </article>
 
@@ -1206,7 +1231,7 @@ async fn properties_are_per_tenant(app: Application) {
       </div>
     </div>
     <div class="facts-row">
-      <span class="sticker yellow">176 tests</span>
+      <span class="sticker yellow">184 tests</span>
       <span class="sticker blue">SQLite · PostgreSQL · MySQL · MariaDB</span>
       <span class="sticker green">100&nbsp;% line coverage</span>
       <span class="sticker pink">Real databases, no mocks</span>
@@ -1272,12 +1297,13 @@ async fn properties_are_per_tenant(app: Application) {
   <div class="wrap">
     <span class="label">Status</span>
     <h2>Prototype status</h2>
-    <p class="intro">The requirements come from an application with more than 40 tenants. The same 176 tests run on SQLite, PostgreSQL, and MySQL, with 100&nbsp;% line coverage.</p>
+    <p class="intro">The requirements come from an application with more than 40 tenants. The same 184 tests run on SQLite, PostgreSQL (with databases and with schemas), and MySQL, with 100&nbsp;% line coverage.</p>
     <div class="status">
       <div class="card done">
         <h3>Tested</h3>
         <ul>
           <li>SQLite, PostgreSQL 17, MySQL 8.4, and MariaDB 11</li>
+          <li>PostgreSQL with a schema for each tenant</li>
           <li>Isolation of tenant data</li>
           <li>Queries without a tenant</li>
           <li>Concurrent scopes on one thread and on 8 threads</li>
@@ -1294,7 +1320,6 @@ async fn properties_are_per_tenant(app: Application) {
         <ul>
           <li>A test kit for leak tests in your app</li>
           <li>An API to adopt a database that exists</li>
-          <li>A PostgreSQL adapter with a schema for each tenant</li>
         </ul>
       </div>
     </div>
@@ -1305,6 +1330,7 @@ async fn properties_are_per_tenant(app: Application) {
   <div class="wrap">
     <span>laravel-tenants 0.2.0 · laravel-tenants-domains 0.1.0 · Laravel Rust 0.2 · PostgreSQL · MySQL · SQLite</span>
     <a href="https://github.com/mateffy/laravel-rust-tenants">GitHub</a>
+    <p class="disclaimer">laravel-tenants is an independent project. It is not an official Laravel product. It is not affiliated with or endorsed by Laravel or the Laravel team. "Laravel" is a trademark of Laravel Holdings Inc.</p>
   </div>
 </footer>
 

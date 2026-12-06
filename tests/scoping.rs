@@ -629,8 +629,15 @@ async fn a_tenant_connection_refuses_to_serve_a_different_database(_app: Applica
 
     // The guard of a's connection, on a connection that points at b's database: as if a server
     // URL, a proxy, or a pooler routed a's queries to b.
+    // The guard is the last statement. With a schema for each tenant, the ones before it select
+    // b's schema.
     let mut misrouted = tenancy::database::connection_config(&b).unwrap();
-    misrouted.init_sql = tenancy::database::connection_config(&a).unwrap().init_sql;
+    let guard = tenancy::database::connection_config(&a)
+        .unwrap()
+        .init_sql
+        .pop()
+        .unwrap();
+    *misrouted.init_sql.last_mut().unwrap() = guard;
     misrouted.acquire_timeout = Duration::from_secs(1).into();
     let name = format!("misrouted:{}", a.id);
     db::manager().add_connection(name.clone(), misrouted);

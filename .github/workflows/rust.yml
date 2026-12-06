@@ -38,10 +38,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        driver: [sqlite, postgres, mysql, mariadb]
+        driver: [sqlite, postgres, postgres-schemas, mysql, mariadb]
     services:
       postgres:
-        image: ${{ matrix.driver == 'postgres' && 'postgres:17' || '' }}
+        image: ${{ startsWith(matrix.driver, 'postgres') && 'postgres:17' || '' }}
         env:
           POSTGRES_HOST_AUTH_METHOD: trust
         ports: ["5432:5432"]
@@ -102,5 +102,5 @@ jobs:
             sleep 2
           done
           exit 1
-      - name: Run every test on SQLite, Postgres, and MySQL, and require 100% line coverage
+      - name: Run every test on SQLite, Postgres (databases and schemas), and MySQL, and require 100% line coverage
         run: scripts/coverage.sh --summary-only --fail-under-lines 100

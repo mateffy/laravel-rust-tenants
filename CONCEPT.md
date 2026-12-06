@@ -109,7 +109,7 @@ Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRI
 - **Scope futures are boxed.** Nested scopes (tenant → transaction → central) overflowed the 2 MB test-thread stack in debug builds.
 - **The tenant is never implicit for jobs.** Laravel Rust's hidden context *does* reach jobs, but it's shared by the whole unit of work and can't be forked per scope. Using it would race when one request fans out over several tenants (a central login that dispatches for each of the user's tenants does this). So jobs carry a typed `tenant` field and use `jobs::scoped`.
 - **Central migrations run with `migrate --database=central`,** because the default connection is intentionally unusable.
-- **Database-agnostic by default.** The registry uses the query builder, and the central tables use the schema builder, so only `database.rs` knows the database. Its `Adapter` is a closed enum, not a trait: three built-in adapters cover Laravel Rust's drivers. A trait can come when an app needs its own adapter.
+- **Database-agnostic by default.** The registry uses the query builder, and the central tables use the schema builder, so only `database.rs` knows the database. Its `Adapter` is a closed enum, not a trait: four built-in adapters cover Laravel Rust's drivers. A trait can come when an app needs its own adapter.
 - **Adapters differ only in DDL.** Postgres copies with `TEMPLATE`. MySQL copies table by table in one session with foreign key checks off. SQLite uses `VACUUM INTO`. Ending sessions before a drop is `pg_terminate_backend` or `KILL`.
 - **Driver-specific SQL in tests broke MySQL first.** Tests now use the query builder too, so they show what apps must do: no raw `$1` placeholders.
 - **Attacking found what reviewing missed.** Writing a test per attack found ten bugs, among them two that could drop another tenant's or the central database, a session replay across tenants, and a spawn path where the tenant and the database disagreed.
@@ -126,13 +126,12 @@ Every guarantee has a test that attacks it, on real databases. `TENANCY_TEST_DRI
 
 **Next, in order:**
 
-Done since the first prototype: a database user for each tenant, the database check on each connection, tenant storage, pool eviction, signed tenant URLs, tenant tokens (webhooks, OAuth state, login handoff), `tenants:run` with per-tenant schedules, sessions bound to the central app too, and database names that keep `-`.
+Done since the first prototype: a database user for each tenant, the database check on each connection, tenant storage, pool eviction, signed tenant URLs, tenant tokens (webhooks, OAuth state, login handoff), `tenants:run` with per-tenant schedules, sessions bound to the central app too, and database names that keep `-`, and a PostgreSQL adapter with a schema for each tenant (`TENANCY_POSTGRES_SCHEMAS`).
 
 1. A test kit: per-worker test tenant, transaction per test, and leak assertions.
 2. A cleanup guard for tenants created by tests that panic. Aborted runs during development left databases behind.
 3. Wiring it into the app (`src/app.rs`). The app uses SQLite, which the crate now supports.
 4. An explicit API to adopt a database that exists.
-5. Optional: a Postgres "schema per tenant" adapter for many small tenants.
 
 ## 9. Out of scope
 

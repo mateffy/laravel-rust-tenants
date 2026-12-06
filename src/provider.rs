@@ -74,7 +74,7 @@ pub(crate) fn misconfigurations(config: &Config) -> Vec<String> {
             database.default
         ));
     }
-    if let Err(error) = Adapter::for_url(&tenancy.database_server) {
+    if let Err(error) = Adapter::for_config(tenancy) {
         problems.push(error.to_string());
     }
     if let Some(problem) = path_prefix_problem(&tenancy.path_prefix) {
