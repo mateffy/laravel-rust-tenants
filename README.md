@@ -407,7 +407,7 @@ The middleware reads only the `Host` header of the request. It ignores `X-Forwar
 
 The resolver caches `host → tenant id` for `TENANCY_RESOLVER_TTL_SECONDS`. It never caches tenant rows. `add_domain` and `remove_domain` clear the cache entry on the server that makes the change. Other servers see the change when their entry expires.
 
-`Tenant::add_domain` does not check who owns the domain. If tenants enter their own domains, such as `notes.acme.com`, use [laravel-tenants-domains](domains/README.md): a tenant proves that it owns the domain with a DNS TXT record, and only then does the crate add the domain.
+`Tenant::add_domain` does not check who owns the domain. If tenants enter their own domains, such as `notes.acme.com`, use [laravel-tenants-domains](https://github.com/mateffy/laravel-rust-tenants/tree/main/domains): a tenant proves that it owns the domain with a DNS TXT record, and only then does the crate add the domain.
 
 ### By path
 
