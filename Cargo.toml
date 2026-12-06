@@ -4,7 +4,7 @@ members = [".", "domains"]
 
 [package]
 name = "laravel-tenants"
-version = "0.2.0"
+version = "0.3.0"
 edition = "2024"
 rust-version = "1.99"
 description = "Database-per-tenant multi-tenancy for Laravel Rust: isolated databases for your tenants, one app"
