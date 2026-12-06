@@ -37,7 +37,10 @@
   }
   a { color: inherit; }
   code, pre, .mono { font-family: "Space Mono", ui-monospace, monospace; }
-  :not(pre) > code { background: var(--white); border: 2px solid var(--ink); padding: 0 5px; font-size: .88em; }
+  /* A code span that wraps gets its full border and padding on each line. */
+  :not(pre) > code { background: var(--white); border: 2px solid var(--ink); padding: 0 5px; font-size: .88em; -webkit-box-decoration-break: clone; box-decoration-break: clone; }
+  /* Short code stays on one line; only long code, such as a URL, wraps. */
+  :not(pre) > code.short { white-space: nowrap; }
   .wrap { max-width: 1080px; margin: 0 auto; padding: 0 16px; }
 
   /* nav */
@@ -1443,6 +1446,11 @@ async fn properties_are_per_tenant(app: Application) {
   function pause() { clearInterval(timer); timer = null; }
   new IntersectionObserver(([entry]) => entry.isIntersecting ? start() : pause()).observe(svg);
 })();
+</script>
+<script>
+  for (const code of document.querySelectorAll(':not(pre) > code')) {
+    if (code.textContent.length <= 24) code.classList.add('short');
+  }
 </script>
 </body>
 </html>
