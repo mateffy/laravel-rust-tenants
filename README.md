@@ -39,6 +39,8 @@ Invoice::query().get().await           // Err: no tenant, the default connection
 
 > Status: prototype. The design and the reasoning behind it are in [`CONCEPT.md`](CONCEPT.md).
 
+> laravel-tenants is an independent project. It is not an official Laravel product. It is not affiliated with or endorsed by Laravel or the Laravel team. "Laravel" is a trademark of Laravel Holdings Inc.
+
 ---
 
 ## Contents
