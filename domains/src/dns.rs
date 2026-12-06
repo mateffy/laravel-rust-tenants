@@ -2,10 +2,10 @@
 
 use std::net::{IpAddr, SocketAddr};
 
-use hickory_resolver::TokioResolver;
 use hickory_resolver::config::{NameServerConfig, ResolverConfig};
 use hickory_resolver::net::runtime::TokioRuntimeProvider;
 use hickory_resolver::proto::rr::RData;
+use hickory_resolver::{ResolverBuilder, TokioResolver};
 
 use crate::config::config;
 
@@ -44,7 +44,7 @@ pub(crate) async fn lookup(name: &str, value: &str) -> Lookup {
 fn resolver() -> Result<TokioResolver, hickory_resolver::net::NetError> {
     let servers = config().nameservers;
     let mut builder = if servers.is_empty() {
-        TokioResolver::builder_tokio()?
+        system_resolver()?
     } else {
         let servers = servers.iter().filter_map(|server| nameserver(server)).collect();
         TokioResolver::builder_with_config(
@@ -54,6 +54,21 @@ fn resolver() -> Result<TokioResolver, hickory_resolver::net::NetError> {
     };
     builder.options_mut().cache_size = 0;
     builder.build()
+}
+
+#[cfg(any(unix, windows))]
+fn system_resolver() -> Result<ResolverBuilder<TokioRuntimeProvider>, hickory_resolver::net::NetError> {
+    TokioResolver::builder_tokio()
+}
+
+/// Targets without DNS settings of their own, such as WASIX in a browser, ask Cloudflare.
+#[cfg(not(any(unix, windows)))]
+fn system_resolver() -> Result<ResolverBuilder<TokioRuntimeProvider>, hickory_resolver::net::NetError> {
+    let config = ResolverConfig::udp_and_tcp(&hickory_resolver::config::CLOUDFLARE);
+    Ok(TokioResolver::builder_with_config(
+        config,
+        TokioRuntimeProvider::default(),
+    ))
 }
 
 /// `1.1.1.1`, `127.0.0.1:5353`, or `[::1]:53`. The provider refuses to boot with any other text.

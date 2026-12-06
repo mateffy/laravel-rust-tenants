@@ -143,7 +143,7 @@ pub async fn warn_tenant(event: Event<DomainFailing>) -> laravel::Result<()> {
 | Variable | Default | What it is |
 |---|---|---|
 | `TENANCY_DOMAINS_RECORD` | `_laravel-tenants` | The label in front of the domain that holds the TXT record. |
-| `TENANCY_DOMAINS_NAMESERVERS` | the servers of the operating system | The DNS servers to ask, such as `1.1.1.1,8.8.8.8`. The application does not boot with a value that is not an IP address. |
+| `TENANCY_DOMAINS_NAMESERVERS` | the servers of the operating system; Cloudflare on targets without DNS settings, such as WASIX | The DNS servers to ask, such as `1.1.1.1,8.8.8.8`. The application does not boot with a value that is not an IP address. |
 | `TENANCY_DOMAINS_PENDING_HOURS` | `72` | How long a tenant has to set the record. |
 | `TENANCY_DOMAINS_RECHECK_HOURS` | `24` | How often the record of a verified domain is checked again. |
 | `TENANCY_DOMAINS_GRACE_HOURS` | `168` | How long a domain keeps working after its record is gone. |
