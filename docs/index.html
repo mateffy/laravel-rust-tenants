@@ -613,6 +613,7 @@ providers.<span class="f">add</span>(TenancyServiceProvider::<span class="f">new
         <a href="#d-identify">Identify tenants</a>
         <a href="#d-identify-path">&nbsp;&nbsp;By path</a>
         <a href="#d-identify-own">&nbsp;&nbsp;In your own way</a>
+        <a href="#d-domains">&nbsp;&nbsp;Custom domains</a>
         <a href="#d-current">The current tenant</a>
         <a href="#d-run">Run code as a tenant</a>
         <a href="#d-central">Central data</a>
@@ -825,6 +826,24 @@ pub async fn tenant_from_api_key(request: Request, next: Next) -> laravel::Resul
             <li>Load the tenant with <code>Tenant::find</code> for each request.</li>
             <li>A "current workspace" in the session does not work: a change of tenant empties the session. Put the tenant in the URL instead.</li>
           </ul>
+        </article>
+
+        <article class="doc" id="d-domains">
+          <h3>Custom domains</h3>
+          <p>A tenant can bring its own domain, such as <code>notes.acme.com</code>. Before the domain identifies the tenant, the tenant must prove that it owns the domain. Otherwise, any tenant could take the traffic of a domain that points at your app. The separate crate <code>laravel-tenants-domains</code> does this check with a DNS TXT record.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>Cargo.toml</b></div><pre class="hl-sh">laravel-tenants-domains = { version = "0.1", default-features = false, features = ["postgres"] }</pre></div>
+          <p>Register <code>tenancy_domains::DomainsServiceProvider</code> after <code>TenancyServiceProvider</code>, migrate the central database, and run the scheduler. Then claim a domain for a tenant, and show the tenant the record to set:</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>src/http/handlers/domains.rs</b></div><pre class="hl-rust">let claim = tenancy_domains::claim(&amp;tenant, &amp;Domain::parse("notes.acme.com")?).await?;
+
+claim.record_name();  // _laravel-tenants.notes.acme.com
+claim.record_value(); // laravel-tenants-verify=4kQ9…
+claim.check().await?; // a "Check again" button</pre></div>
+          <p>A scheduled task looks up the record every minute at first, then less often. When it finds the record, it adds the domain to the tenant. Each day, it looks up the record of a verified domain again. If the record is gone for 7 days, the task removes the domain. A DNS failure never removes a domain.</p>
+<div class="window"><div class="window-bar"><span></span><span></span><span></span><b>the life cycle of a claim</b></div><pre>pending ──record found──▶ verified ──record gone──▶ failing ──7 days──▶ lost
+   │                         ▲                         │
+   └──72 hours──▶ expired    └──────record back────────┘</pre></div>
+          <p>Two tenants can claim the same domain: the record decides. Central domains can't be claimed. The crate dispatches an event for each change, such as <code>DomainFailing</code>, so you can email the tenant. The <a href="https://github.com/mateffy/laravel-rust-tenants/tree/main/domains">README of the crate</a> has the settings and all events.</p>
+          <p>The crate checks ownership only. Your host or proxy routes the domain and issues its TLS certificate, such as Laravel Cloud, Caddy, or Cloudflare.</p>
         </article>
 
         <article class="doc" id="d-current">

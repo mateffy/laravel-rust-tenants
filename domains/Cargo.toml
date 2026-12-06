@@ -1,0 +1,49 @@
+[package]
+name = "laravel-tenants-domains"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.99"
+description = "Custom domains for laravel-tenants: tenants prove they own a domain with a DNS record"
+readme = "README.md"
+license = "MIT"
+repository = "https://github.com/mateffy/laravel-rust-tenants"
+homepage = "https://laravel-tenants.mateffy.org"
+documentation = "https://docs.rs/laravel-tenants-domains"
+keywords = ["laravel", "multi-tenancy", "custom-domains", "dns", "saas"]
+categories = ["web-programming"]
+include = ["/src", "/database", "/build.rs", "/README.md"]
+
+[package.metadata.cargo-machete]
+# Imported as `laravel` and `tenancy`, which cargo-machete cannot match to the package names.
+ignored = ["laravel-rust", "laravel-tenants"]
+
+[lib]
+# Published as `laravel-tenants-domains`, imported as `tenancy_domains`.
+name = "tenancy_domains"
+
+[features]
+# The same database features as laravel-tenants, which they enable there.
+default = ["postgres"]
+postgres = ["laravel-tenants/postgres"]
+mysql = ["laravel-tenants/mysql"]
+sqlite = ["laravel-tenants/sqlite"]
+
+[dependencies]
+laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
+laravel-tenants = { path = "..", version = "0.1.1", default-features = false }
+hickory-resolver = { version = "0.26", default-features = false, features = ["system-config", "tokio"] }
+tracing = "0.1"
+
+[dev-dependencies]
+laravel-rust = { version = "0.2", default-features = false, features = [
+    "database-postgres",
+    "database-mysql",
+    "database-sqlite",
+] }
+laravel-tenants = { path = "..", features = ["postgres", "mysql", "sqlite"] }
+laravel-database = { package = "laravel-rust-database", version = "=0.2.0", default-features = false }
+hickory-proto = "0.26"
+tokio = { version = "1", features = ["macros", "rt-multi-thread", "net", "time"] }
+
+[lints]
+workspace = true

@@ -1,3 +1,7 @@
+[workspace]
+# laravel-tenants-domains, custom domains with DNS verification, lives in domains/.
+members = [".", "domains"]
+
 [package]
 name = "laravel-tenants"
 version = "0.1.1"
@@ -51,7 +55,10 @@ laravel-rust = { version = "0.2", default-features = false, features = [
 ] }
 tokio = { version = "1", features = ["macros", "rt-multi-thread", "time"] }
 
-[lints.rust]
+[lints]
+workspace = true
+
+[workspace.lints.rust]
 unsafe_code = "forbid"
 missing_docs = "warn"
 missing_debug_implementations = "warn"
@@ -59,7 +66,7 @@ unreachable_pub = "warn"
 unused_qualifications = "warn"
 rust_2018_idioms = { level = "warn", priority = -1 }
 
-[lints.clippy]
+[workspace.lints.clippy]
 all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 # Pedantic lints that add noise without catching bugs here.

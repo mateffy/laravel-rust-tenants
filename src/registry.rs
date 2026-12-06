@@ -109,7 +109,7 @@ fn database_name_for(id: &TenantId) -> String {
 }
 
 /// Whether `domain` is one of `TENANCY_CENTRAL_DOMAINS`.
-pub(crate) fn is_central(domain: &Domain) -> bool {
+pub fn is_central(domain: &Domain) -> bool {
     config()
         .central_domains
         .iter()
@@ -144,9 +144,12 @@ impl Tenant {
 
     /// Every tenant, ordered by id.
     pub async fn all() -> Result<Vec<Self>> {
-        let rows: Vec<TenantRow> = tenants().select(COLUMNS).order_by("id").get().await?;
+        let rows: Vec<TenantRow> = tenants().select(COLUMNS).get().await?;
+        let mut all = rows.into_iter().map(Self::from_row).collect::<Result<Vec<_>>>()?;
 
-        rows.into_iter().map(Self::from_row).collect()
+        // The same order on every database: PostgreSQL's collation, for one, skips `-` and `_`.
+        all.sort_by(|a, b| a.id.cmp(&b.id));
+        Ok(all)
     }
 
     pub(crate) async fn id_for_domain(domain: &Domain) -> Result<Option<TenantId>> {

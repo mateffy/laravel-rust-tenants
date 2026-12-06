@@ -1,4 +1,5 @@
 # `typos`: spelling in code, comments, and docs.
 
 [files]
-extend-exclude = ["docs/*.png"]
+# The built browser demo (docs/demo, docs/wasmer-host) is minified JavaScript.
+extend-exclude = ["docs/*.png", "docs/demo", "docs/wasmer-host", "docs/wasmer-service-worker.js"]

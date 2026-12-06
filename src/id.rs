@@ -108,6 +108,11 @@ impl Domain {
     pub fn as_str(&self) -> &str {
         &self.0
     }
+
+    /// The name without its port: `notes.acme.test` for `notes.acme.test:8000`.
+    pub fn host(&self) -> &str {
+        self.0.split_once(':').map_or(&self.0, |(host, _)| host)
+    }
 }
 
 impl fmt::Display for Domain {
@@ -143,6 +148,17 @@ mod tests {
             matches!(Domain::parse(input), Err(Error::InvalidDomain(raw)) if raw == input),
             "`{input}` should be rejected"
         );
+    }
+
+    #[test]
+    fn the_host_is_the_name_without_its_port() {
+        for (input, host) in [
+            ("notes.acme.test:8000", "notes.acme.test"),
+            ("https://notes.acme.test:443/x", "notes.acme.test"),
+            ("acme.test", "acme.test"),
+        ] {
+            assert_eq!(Domain::parse(input).unwrap().host(), host, "{input}");
+        }
     }
 
     #[test]

@@ -10,15 +10,17 @@ cd "$(dirname "$0")/.."
 step() { printf '\n== %s\n' "$1"; }
 
 step "rustfmt"
-cargo fmt --check
+cargo fmt --all --check
 step "clippy"
-cargo clippy --all-targets --all-features -- -D warnings
+cargo clippy --workspace --all-targets --all-features -- -D warnings
 step "each database feature on its own"
-for feature in postgres mysql sqlite; do
-  cargo check --quiet --no-default-features --features "$feature"
+for package in laravel-tenants laravel-tenants-domains; do
+  for feature in postgres mysql sqlite; do
+    cargo check --quiet --package "$package" --no-default-features --features "$feature"
+  done
 done
 step "docs"
-RUSTDOCFLAGS="-D warnings" cargo doc --quiet --no-deps --all-features
+RUSTDOCFLAGS="-D warnings" cargo doc --quiet --no-deps --workspace --all-features
 step "taplo (TOML format)"
 taplo fmt --check
 step "typos (spelling)"

@@ -12,6 +12,6 @@ cd "$(dirname "$0")/.."
 cargo llvm-cov clean --workspace
 for driver in ${TENANCY_TEST_DRIVERS:-sqlite postgres mysql}; do
   echo "== $driver"
-  TENANCY_TEST_DRIVER="$driver" cargo llvm-cov --no-report --all-features
+  TENANCY_TEST_DRIVER="$driver" cargo llvm-cov --no-report --workspace --all-features
 done
 cargo llvm-cov report "$@"
