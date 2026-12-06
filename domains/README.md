@@ -38,7 +38,7 @@ The crate does not route traffic, and it does not issue TLS certificates. Your h
    ```toml
    # Cargo.toml
    [dependencies]
-   laravel-tenants = { version = "0.1", default-features = false, features = ["postgres"] }
+   laravel-tenants = { version = "0.2", default-features = false, features = ["postgres"] }
    laravel-tenants-domains = { version = "0.1", default-features = false, features = ["postgres"] }
    ```
 

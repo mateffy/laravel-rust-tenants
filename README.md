@@ -109,14 +109,14 @@ The scope lives in a Tokio task-local, so it can't leak:
 ```toml
 # Cargo.toml
 [dependencies]
-laravel-tenants = "0.1"
+laravel-tenants = "0.2"
 laravel-rust = { version = "0.2", features = ["database-postgres", /* … */] }
 ```
 
 The default feature is `postgres`. For a different database, turn off the default features and select the database:
 
 ```toml
-laravel-tenants = { version = "0.1", default-features = false, features = ["sqlite"] }
+laravel-tenants = { version = "0.2", default-features = false, features = ["sqlite"] }
 ```
 
 | Feature | Databases |

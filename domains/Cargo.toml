@@ -30,7 +30,7 @@ sqlite = ["laravel-tenants/sqlite"]
 
 [dependencies]
 laravel-rust = { version = "0.2", default-features = false, features = ["database"] }
-laravel-tenants = { path = "..", version = "0.1.1", default-features = false }
+laravel-tenants = { path = "..", version = "0.2", default-features = false }
 hickory-resolver = { version = "0.26", default-features = false, features = ["system-config", "tokio"] }
 tracing = "0.1"
 
