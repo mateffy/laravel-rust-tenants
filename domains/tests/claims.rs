@@ -206,6 +206,12 @@ async fn a_domain_the_tenant_already_has_verifies(app: Application) {
     cleanup(tenant).await;
 }
 
+/// Which claim it is. Not when it was checked: `check_due` in a test that runs at the same
+/// time can check any claim that is due.
+fn identity(claim: &Claim) -> (i64, String, String) {
+    (claim.id, claim.domain.to_string(), claim.record_value())
+}
+
 #[laravel::test(app = common::create)]
 async fn claiming_again_returns_the_claim(app: Application) {
     let tenant = tenant(&app, "twice").await;
@@ -215,13 +221,16 @@ async fn claiming_again_returns_the_claim(app: Application) {
     let second = claim(&tenant, &Domain::parse(&domain.to_string().to_uppercase()).unwrap())
         .await
         .unwrap();
-    assert_eq!(first, second);
+    assert_eq!(identity(&first), identity(&second));
 
     let other = claim(&tenant, &Domain::parse(&format!("www.{domain}")).unwrap())
         .await
         .unwrap();
     let all = Claim::for_tenant(&tenant).await.unwrap();
-    assert_eq!(all, vec![first, other]);
+    assert_eq!(
+        all.iter().map(identity).collect::<Vec<_>>(),
+        [identity(&first), identity(&other)]
+    );
     cleanup(tenant).await;
 }
 
