@@ -1,5 +1,13 @@
 # `typos`: spelling in code, comments, and docs.
 
 [files]
-# The built browser demo (docs/demo, docs/wasmer-host) is minified JavaScript.
-extend-exclude = ["docs/*.png", "docs/demo", "docs/wasmer-host", "docs/wasmer-service-worker.js"]
+# The built browser demo (docs/demo, docs/wasmer-host) is minified JavaScript. The font files
+# and their CSS are copied from @fontsource, with unicode ranges such as `U+02BA`.
+extend-exclude = [
+    "docs/*.png",
+    "docs/assets/fonts",
+    "docs/assets/fonts.css",
+    "docs/demo",
+    "docs/wasmer-host",
+    "docs/wasmer-service-worker.js",
+]
