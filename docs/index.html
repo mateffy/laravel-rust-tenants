@@ -250,6 +250,7 @@
   .other .links a { font-weight: 700; text-decoration: none; border: var(--line); background: var(--white); padding: 6px 12px; box-shadow: var(--shadow-sm); }
   .other .links a:first-child { background: #b8a6ff; }
   .other .links a:hover { transform: translate(2px, 2px); box-shadow: 2px 2px 0 var(--ink); }
+  .others { display: grid; gap: 22px; }
   @media (max-width: 760px) { .other { grid-template-columns: minmax(0, 1fr); } }
   footer .legal { flex-basis: 100%; margin: 0; font-weight: 400; }
   footer .disclaimer { flex-basis: 100%; margin: 0; font-weight: 400; font-size: 12px; line-height: 1.6; }
@@ -1345,16 +1346,29 @@ async fn properties_are_per_tenant(app: Application) {
 <section id="more">
   <div class="wrap">
     <span class="label">More</span>
-    <h2>Other Laravel Rust packages</h2>
-    <div class="other">
-      <div>
-        <h3>laravel-rust-wasm</h3>
-        <p>Run a Laravel Rust app directly in the browser using WebAssembly. The live demo of laravel-tenants runs with it.</p>
+    <h2>Other packages</h2>
+    <div class="others">
+      <div class="other">
+        <div>
+          <h3>laravel-rust-wasm</h3>
+          <p>Run a Laravel Rust app directly in the browser using WebAssembly. The live demo of laravel-tenants runs with it.</p>
+        </div>
+        <div class="links">
+          <a href="https://laravel-rust-wasm.mateffy.org">Website</a>
+          <a href="https://laravel-rust-wasm.mateffy.org/demo/">Demo</a>
+          <a href="https://github.com/mateffy/laravel-rust-wasm">GitHub</a>
+        </div>
       </div>
-      <div class="links">
-        <a href="https://laravel-rust-wasm.mateffy.org">Website</a>
-        <a href="https://laravel-rust-wasm.mateffy.org/demo/">Demo</a>
-        <a href="https://github.com/mateffy/laravel-rust-wasm">GitHub</a>
+      <div class="other">
+        <div>
+          <h3>laravel-job-progress</h3>
+          <p>Progress for Laravel queue jobs. A job writes its progress to the cache, your app shows it, and can cancel the job while it runs. The live demo runs Laravel in your browser.</p>
+        </div>
+        <div class="links">
+          <a href="https://laravel-job-progress.mateffy.org">Website</a>
+          <a href="https://laravel-job-progress.mateffy.org/#demo">Demo</a>
+          <a href="https://github.com/mateffy/laravel-job-progress">GitHub</a>
+        </div>
       </div>
     </div>
   </div>
